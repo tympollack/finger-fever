@@ -1,0 +1,557 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FingerTrajectoryTracker, type CollisionEvent, type Vec2 } from '../engine';
+import {
+  GhostPlaybackRenderer,
+  GhostStorage,
+  RunTelemetryRecorder,
+  type SplitDelta,
+} from '../ghost';
+import {
+  FIRE_FINGER_STAGES,
+  buildBaselineGhostFromStage,
+  getActiveStageSegments,
+  getHeatZoneAt,
+  getOscillatorSegment,
+  getStageById,
+  isLaserOpen,
+  isPointInCircle,
+} from '../stages';
+import { ParticleEmitter, ParticleEmitterHandle } from './ParticleEmitter';
+
+export interface FireFingerRunSummary {
+  stageId: number;
+  clearTimeMs: number;
+  scrapeCount: number;
+  overheatTrips: number;
+  ghostDeltaMs: number;
+  savedNewPb: boolean;
+}
+
+export interface FireFingerStageProps {
+  onStageClear?: (summary: FireFingerRunSummary) => void;
+  onCollision?: (event: CollisionEvent, stageId: number) => void;
+  onOverheat?: (stageId: number, heat: number) => void;
+  extraHud?: React.ReactNode;
+}
+
+export const FireFingerStage: React.FC<FireFingerStageProps> = ({
+  onStageClear,
+  onCollision,
+  onOverheat,
+  extraHud,
+}) => {
+  const [stageId, setStageId] = useState<number>(1);
+  const stage = useMemo(() => getStageById(stageId), [stageId]);
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [heat, setHeat] = useState(0);
+  const [speed, setSpeed] = useState(0);
+  const [isOverheated, setIsOverheated] = useState(false);
+  const [scrapes, setScrapes] = useState(0);
+  const [playerPos, setPlayerPos] = useState<Vec2 | null>(null);
+  const [trail, setTrail] = useState<Vec2[]>([]);
+  const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
+  const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
+
+  const svgRef = useRef<SVGSVGElement>(null);
+  const particleRef = useRef<ParticleEmitterHandle>(null);
+  const trackerRef = useRef<FingerTrajectoryTracker>(
+    new FingerTrajectoryTracker({ fingerRadius: 6 })
+  );
+  const recorderRef = useRef<RunTelemetryRecorder>(new RunTelemetryRecorder(25));
+  const runStartMsRef = useRef<number>(0);
+  const hitCheckpointsRef = useRef<Set<number>>(new Set());
+
+  const ghostRenderer = useMemo(() => {
+    const saved = GhostStorage.loadBest(stage.id);
+    const baseline = buildBaselineGhostFromStage(stage);
+    const chosen = saved && saved.totalTimeMs < baseline.totalTimeMs ? saved : baseline;
+    return new GhostPlaybackRenderer(chosen);
+  }, [stage]);
+
+  // Subscribe to decoupled tracker collision and velocity streams
+  useEffect(() => {
+    const tracker = trackerRef.current;
+    const unsubCollision = tracker.onCollision((event) => {
+      setScrapes(tracker.getScrapeCount());
+      onCollision?.(event, stage.id);
+      if (svgRef.current) {
+        const rect = svgRef.current.getBoundingClientRect();
+        particleRef.current?.emitShockwave(
+          (event.hitPoint.x / 1000) * rect.width,
+          (event.hitPoint.y / 1000) * rect.height,
+          event.kind === 'laser' ? '#f43f5e' : '#f59e0b'
+        );
+      }
+    });
+
+    const unsubVelocity = tracker.onVelocityTick((tick) => {
+      setHeat(tick.heat);
+      setSpeed(Math.round(tick.speedPxPerSec));
+      setIsOverheated(tick.isOverheated);
+      if (tick.overheatTripped) {
+        onOverheat?.(stage.id, tick.heat);
+      }
+    });
+
+    return () => {
+      unsubCollision();
+      unsubVelocity();
+    };
+  }, [stage.id, onCollision, onOverheat]);
+
+  // Animation clock updating dynamic hazards and ghost playback smoothly
+  useEffect(() => {
+    if (!isRunning) return;
+    let rafId = 0;
+    const tick = () => {
+      const now = performance.now();
+      setElapsedMs(Math.max(0, now - runStartMsRef.current));
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isRunning]);
+
+  const resetRun = useCallback(() => {
+    trackerRef.current.reset();
+    recorderRef.current.reset();
+    hitCheckpointsRef.current.clear();
+    setIsRunning(false);
+    setElapsedMs(0);
+    setHeat(0);
+    setSpeed(0);
+    setIsOverheated(false);
+    setScrapes(0);
+    setPlayerPos(null);
+    setTrail([]);
+    setLastSplit(null);
+    setSummary(null);
+  }, []);
+
+  const selectStage = (nextId: number) => {
+    setStageId(nextId);
+    resetRun();
+  };
+
+  const toStageCoords = (clientX: number, clientY: number): Vec2 | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    return {
+      x: Math.min(1000, Math.max(0, ((clientX - rect.left) / rect.width) * 1000)),
+      y: Math.min(1000, Math.max(0, ((clientY - rect.top) / rect.height) * 1000)),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    const pt = toStageCoords(e.clientX, e.clientY);
+    if (!pt) return;
+    if (!isPointInCircle(pt, stage.start)) {
+      return;
+    }
+
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    resetRun();
+    const now = performance.now();
+    runStartMsRef.current = now;
+    trackerRef.current.beginTouch(pt.x, pt.y, now);
+    recorderRef.current.start(stage.id, pt.x, pt.y, now);
+    setPlayerPos(pt);
+    setTrail([pt]);
+    setIsRunning(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isRunning) return;
+    const pt = toStageCoords(e.clientX, e.clientY);
+    if (!pt) return;
+
+    const now = performance.now();
+    const runElapsed = Math.max(0, now - runStartMsRef.current);
+    const segments = getActiveStageSegments(stage, runElapsed);
+    const zone = getHeatZoneAt(stage, pt);
+
+    trackerRef.current.moveTouch(pt.x, pt.y, now, segments, zone);
+    recorderRef.current.sample(pt.x, pt.y, now);
+    setPlayerPos(pt);
+    setTrail((prev) => [...prev.slice(-18), pt]);
+    setElapsedMs(runElapsed);
+
+    // Checkpoint split tracking
+    stage.checkpoints.forEach((cp, index) => {
+      if (!hitCheckpointsRef.current.has(index) && isPointInCircle(pt, cp)) {
+        hitCheckpointsRef.current.add(index);
+        recorderRef.current.recordCheckpoint(index, now);
+        const split = ghostRenderer.computeSplitDelta(index, runElapsed);
+        if (split) {
+          setLastSplit(split);
+        }
+      }
+    });
+
+    // Finish zone completion
+    if (isPointInCircle(pt, stage.finish)) {
+      const payload = recorderRef.current.finish(pt.x, pt.y, now);
+      const savedNewPb = GhostStorage.saveBest(payload);
+      trackerRef.current.endTouch(now);
+      setIsRunning(false);
+
+      const ghostTotal = ghostRenderer.getTotalTimeMs();
+      const result: FireFingerRunSummary = {
+        stageId: stage.id,
+        clearTimeMs: payload.totalTimeMs,
+        scrapeCount: trackerRef.current.getScrapeCount(),
+        overheatTrips: trackerRef.current.getOverheatTripCount(),
+        ghostDeltaMs: payload.totalTimeMs - ghostTotal,
+        savedNewPb,
+      };
+      setSummary(result);
+      onStageClear?.(result);
+
+      if (svgRef.current) {
+        const rect = svgRef.current.getBoundingClientRect();
+        particleRef.current?.emitShockwave(
+          (stage.finish.x / 1000) * rect.width,
+          (stage.finish.y / 1000) * rect.height,
+          '#10b981'
+        );
+      }
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (!isRunning) return;
+    trackerRef.current.endTouch(performance.now());
+    setIsRunning(false);
+  };
+
+  const ghostPos = ghostRenderer.getPositionAt(elapsedMs, 'catmull-rom');
+  const ghostTrail = ghostRenderer.getTrail(elapsedMs, 6, 400, 'catmull-rom');
+  const heatPercent = Math.round(heat * 100);
+  const heatColor =
+    isOverheated || heat > 0.8
+      ? 'bg-rose-500'
+      : heat > 0.5
+        ? 'bg-amber-400'
+        : 'bg-cyan-400';
+
+  return (
+    <div
+      className="relative w-full h-full min-h-[calc(100vh-48px)] flex flex-col bg-slate-950 text-slate-100 select-none overflow-hidden"
+      data-testid="fire-finger-stage"
+    >
+      {/* Top Telemetry HUD */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-900/90 border-b border-slate-800">
+        <div className="flex items-center gap-1.5" role="tablist" aria-label="Stage Selector">
+          {FIRE_FINGER_STAGES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => selectStage(s.id)}
+              data-testid={`stage-btn-${s.id}`}
+              className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
+                s.id === stage.id
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              S{s.id}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-4 text-xs font-mono">
+          <div>
+            <span className="text-slate-400 mr-1">TIME</span>
+            <span className="text-white font-bold">{(elapsedMs / 1000).toFixed(2)}s</span>
+          </div>
+          <div>
+            <span className="text-slate-400 mr-1">SPD</span>
+            <span className="text-cyan-300 font-bold">{speed}</span>
+          </div>
+          <div>
+            <span className="text-slate-400 mr-1">SCRAPES</span>
+            <span className={scrapes > 0 ? 'text-amber-400 font-bold' : 'text-emerald-400 font-bold'}>
+              {scrapes}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400">HEAT</span>
+            <div className="w-20 h-2.5 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+              <div
+                className={`h-full transition-all duration-75 ${heatColor}`}
+                style={{ width: `${heatPercent}%` }}
+              />
+            </div>
+          </div>
+          {lastSplit && (
+            <div
+              data-testid="ghost-split-delta"
+              className={`px-2 py-0.5 rounded font-bold ${
+                lastSplit.status === 'ahead'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : lastSplit.status === 'behind'
+                    ? 'bg-rose-500/20 text-rose-300'
+                    : 'bg-slate-700 text-slate-200'
+              }`}
+            >
+              {lastSplit.formatted}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Stage Banner & Arena */}
+      <div className="relative flex-1 flex items-center justify-center p-3">
+        <div className="relative w-full max-w-[680px] aspect-square rounded-2xl border border-slate-800 bg-slate-900/60 shadow-2xl overflow-hidden">
+          <div className="absolute top-2.5 left-3 z-10 pointer-events-none">
+            <div className="text-sm font-black tracking-wide text-cyan-300">{stage.name}</div>
+            <div className="text-[11px] text-slate-400">{stage.subtitle}</div>
+          </div>
+
+          <svg
+            ref={svgRef}
+            viewBox="0 0 1000 1000"
+            className="w-full h-full touch-none cursor-crosshair"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            data-testid="fire-finger-svg"
+          >
+            {/* Overheat Corridors */}
+            {stage.overheatCorridors.map((zone) => (
+              <rect
+                key={zone.id}
+                x={zone.x}
+                y={zone.y}
+                width={zone.width}
+                height={zone.height}
+                rx={12}
+                fill="#f97316"
+                fillOpacity={0.14}
+                stroke="#f97316"
+                strokeOpacity={0.45}
+                strokeDasharray="12 8"
+                strokeWidth={2}
+              />
+            ))}
+
+            {/* Checkpoints */}
+            {stage.checkpoints.map((cp, idx) => {
+              const cleared = hitCheckpointsRef.current.has(idx);
+              return (
+                <circle
+                  key={`cp-${idx}`}
+                  cx={cp.x}
+                  cy={cp.y}
+                  r={cp.radius}
+                  fill={cleared ? '#10b981' : '#38bdf8'}
+                  fillOpacity={0.08}
+                  stroke={cleared ? '#10b981' : '#38bdf8'}
+                  strokeOpacity={0.35}
+                  strokeDasharray="8 8"
+                  strokeWidth={2}
+                />
+              );
+            })}
+
+            {/* Start & Finish Zones */}
+            <circle
+              cx={stage.start.x}
+              cy={stage.start.y}
+              r={stage.start.radius}
+              fill="#06b6d4"
+              fillOpacity={0.22}
+              stroke="#22d3ee"
+              strokeWidth={4}
+            />
+            <text
+              x={stage.start.x}
+              y={stage.start.y + 6}
+              textAnchor="middle"
+              fill="#cffafe"
+              fontSize="22"
+              fontWeight="bold"
+            >
+              GO
+            </text>
+
+            <circle
+              cx={stage.finish.x}
+              cy={stage.finish.y}
+              r={stage.finish.radius}
+              fill="#10b981"
+              fillOpacity={0.25}
+              stroke="#34d399"
+              strokeWidth={4}
+            />
+            <text
+              x={stage.finish.x}
+              y={stage.finish.y + 6}
+              textAnchor="middle"
+              fill="#d1fae5"
+              fontSize="20"
+              fontWeight="bold"
+            >
+              END
+            </text>
+
+            {/* Static Track Walls */}
+            {stage.walls.map((w) => (
+              <line
+                key={w.id}
+                x1={w.x1}
+                y1={w.y1}
+                x2={w.x2}
+                y2={w.y2}
+                stroke="#64748b"
+                strokeWidth={Math.max(4, w.thickness ?? 4)}
+                strokeLinecap="round"
+              />
+            ))}
+
+            {/* Pulsing Lasers */}
+            {stage.lasers.map((laser) => {
+              const open = isLaserOpen(laser, elapsedMs);
+              return (
+                <line
+                  key={laser.id}
+                  x1={laser.segment.x1}
+                  y1={laser.segment.y1}
+                  x2={laser.segment.x2}
+                  y2={laser.segment.y2}
+                  stroke={open ? '#334155' : '#f43f5e'}
+                  strokeWidth={open ? 3 : 8}
+                  strokeDasharray={open ? '10 10' : undefined}
+                  strokeLinecap="round"
+                />
+              );
+            })}
+
+            {/* Moving Oscillator Walls */}
+            {stage.oscillators.map((osc) => {
+              const seg = getOscillatorSegment(osc, elapsedMs);
+              return (
+                <line
+                  key={osc.id}
+                  x1={seg.x1}
+                  y1={seg.y1}
+                  x2={seg.x2}
+                  y2={seg.y2}
+                  stroke="#fbbf24"
+                  strokeWidth={10}
+                  strokeLinecap="round"
+                />
+              );
+            })}
+
+            {/* Rival Ghost Wake Trail & Marker */}
+            {ghostTrail.length > 1 && (
+              <polyline
+                points={ghostTrail.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="none"
+                stroke="#a78bfa"
+                strokeWidth={4}
+                strokeOpacity={0.4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+            {ghostPos && (
+              <circle
+                cx={ghostPos.x}
+                cy={ghostPos.y}
+                r={12}
+                fill="#c4b5fd"
+                fillOpacity={0.5}
+                stroke="#a78bfa"
+                strokeWidth={3}
+              />
+            )}
+
+            {/* Player Trail & Cursor */}
+            {trail.length > 1 && (
+              <polyline
+                points={trail.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="none"
+                stroke={isOverheated ? '#f43f5e' : '#38bdf8'}
+                strokeWidth={6}
+                strokeOpacity={0.85}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+            {playerPos && (
+              <circle
+                cx={playerPos.x}
+                cy={playerPos.y}
+                r={11}
+                fill={isOverheated ? '#f43f5e' : '#22d3ee'}
+                stroke="#ffffff"
+                strokeWidth={3}
+              />
+            )}
+          </svg>
+
+          <ParticleEmitter ref={particleRef} />
+
+          {/* Post-Run Summary Overlay */}
+          {summary && (
+            <div
+              className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/80 p-6"
+              data-testid="fire-finger-summary"
+            >
+              <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 text-center max-w-xs w-full shadow-2xl">
+                <div className="text-emerald-400 text-xs font-black uppercase tracking-widest mb-1">
+                  Stage {summary.stageId} Cleared
+                </div>
+                <div className="text-3xl font-black font-mono text-white mb-3">
+                  {(summary.clearTimeMs / 1000).toFixed(2)}s
+                </div>
+                <div className="text-xs text-slate-300 space-y-1 mb-5">
+                  <div>Scrapes: {summary.scrapeCount}</div>
+                  <div>Overheat Trips: {summary.overheatTrips}</div>
+                  <div>
+                    vs Ghost:{' '}
+                    <span
+                      className={
+                        summary.ghostDeltaMs < 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'
+                      }
+                    >
+                      {summary.ghostDeltaMs < 0 ? '-' : '+'}
+                      {(Math.abs(summary.ghostDeltaMs) / 1000).toFixed(2)}s
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={resetRun}
+                    className="px-4 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold uppercase"
+                  >
+                    Retry
+                  </button>
+                  {summary.stageId < FIRE_FINGER_STAGES.length && (
+                    <button
+                      type="button"
+                      onClick={() => selectStage(summary.stageId + 1)}
+                      className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold uppercase"
+                    >
+                      Next Stage
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {extraHud}
+      </div>
+    </div>
+  );
+};
