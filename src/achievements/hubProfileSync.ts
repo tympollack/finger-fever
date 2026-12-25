@@ -1,0 +1,98 @@
+import {
+  BatchHttpSyncAdapter,
+  createSupabaseUnlockTransport,
+  type AchievementTracker,
+  type SupabaseUnlockClient,
+} from '@digitalcanopy/achievements';
+import { FIRE_FINGER_ACHIEVEMENTS } from './fireFingerAchievements';
+
+export interface HubProfileBadge {
+  key: string;
+  name: string;
+  description: string;
+  appId: string;
+  points: number;
+  icon: string | null;
+  unlockedAt: string;
+  featured: boolean;
+}
+
+export interface HubProfileBadgesResult {
+  badges: HubProfileBadge[];
+  totalPoints: number;
+}
+
+export interface CreateFireFingerSyncOptions {
+  maxBatchSize?: number;
+  maxRetries?: number;
+  baseDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Builds an offline-first batched sync adapter targeting the Supabase RPC
+ * `hub.unlock_achievement(p_achievement_id, p_context)`.
+ */
+export function createFireFingerSyncAdapter(
+  supabaseClient: SupabaseUnlockClient,
+  options: CreateFireFingerSyncOptions = {}
+): BatchHttpSyncAdapter {
+  return new BatchHttpSyncAdapter({
+    transport: createSupabaseUnlockTransport(supabaseClient, {
+      schema: 'hub',
+      rpcName: 'unlock_achievement',
+    }),
+    maxBatchSize: options.maxBatchSize ?? 25,
+    maxRetries: options.maxRetries ?? 2,
+    baseDelayMs: options.baseDelayMs ?? 100,
+    sleep: options.sleep,
+  });
+}
+
+/**
+ * Queries the Universal Hub Profile achievement surface via
+ * `public.get_public_featured_achievements(p_user_id, p_featured_ids)`.
+ */
+export async function fetchHubProfileBadges(
+  supabaseClient: SupabaseUnlockClient,
+  userId: string,
+  achievementKeys: readonly string[] = FIRE_FINGER_ACHIEVEMENTS.map((a) => a.id)
+): Promise<HubProfileBadgesResult> {
+  const caller =
+    typeof supabaseClient.schema === 'function'
+      ? supabaseClient.schema('public')
+      : supabaseClient;
+
+  const { data, error } = await caller.rpc('get_public_featured_achievements', {
+    p_user_id: userId,
+    p_featured_ids: achievementKeys.slice(),
+  });
+
+  if (error) {
+    throw error;
+  }
+
+  const badges = Array.isArray(data) ? (data as HubProfileBadge[]) : [];
+  const totalPoints = badges.reduce(
+    (sum, badge) => sum + (Number.isFinite(badge.points) ? badge.points : 0),
+    0
+  );
+
+  return { badges, totalPoints };
+}
+
+/**
+ * Subscribes to browser `online` events to automatically flush queued offline unlocks.
+ */
+export function attachOnlineFlushListener(tracker: AchievementTracker): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => {};
+  }
+  const onOnline = () => {
+    void tracker.flushSync();
+  };
+  window.addEventListener('online', onOnline);
+  return () => {
+    window.removeEventListener('online', onOnline);
+  };
+}
