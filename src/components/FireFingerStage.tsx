@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AchievementUnlockEvent } from '@digitalcanopy/achievements';
+import { FireFingerGameController } from '../controllers/game_controller';
 import { FingerTrajectoryTracker, type CollisionEvent, type Vec2 } from '../engine';
 import {
   GhostPlaybackRenderer,
@@ -16,6 +18,7 @@ import {
   isLaserOpen,
   isPointInCircle,
 } from '../stages';
+import { AchievementToast } from './AchievementToast';
 import { ParticleEmitter, ParticleEmitterHandle } from './ParticleEmitter';
 
 export interface FireFingerRunSummary {
@@ -53,15 +56,44 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [trail, setTrail] = useState<Vec2[]>([]);
   const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
   const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
+  const [activeToast, setActiveToast] = useState<AchievementUnlockEvent | null>(null);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const particleRef = useRef<ParticleEmitterHandle>(null);
+  const controllerRef = useRef<FireFingerGameController | null>(null);
   const trackerRef = useRef<FingerTrajectoryTracker>(
     new FingerTrajectoryTracker({ fingerRadius: 6 })
   );
   const recorderRef = useRef<RunTelemetryRecorder>(new RunTelemetryRecorder(25));
   const runStartMsRef = useRef<number>(0);
   const hitCheckpointsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const controller = new FireFingerGameController({
+      stageId: stage.id,
+      onUnlock: (unlock) => {
+        setActiveToast(unlock);
+        if (svgRef.current) {
+          const rect = svgRef.current.getBoundingClientRect();
+          particleRef.current?.emitShockwave(
+            rect.width * 0.5,
+            rect.height * 0.5,
+            '#fbbf24'
+          );
+        }
+      },
+    });
+    controllerRef.current = controller;
+    void controller.init();
+    return () => {
+      controller.dispose();
+      controllerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    controllerRef.current?.setStage(stage.id);
+  }, [stage.id]);
 
   const ghostRenderer = useMemo(() => {
     const saved = GhostStorage.loadBest(stage.id);
@@ -75,6 +107,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     const tracker = trackerRef.current;
     const unsubCollision = tracker.onCollision((event) => {
       setScrapes(tracker.getScrapeCount());
+      controllerRef.current?.recordCollision(event, stage.id);
       onCollision?.(event, stage.id);
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
@@ -91,6 +124,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       setSpeed(Math.round(tick.speedPxPerSec));
       setIsOverheated(tick.isOverheated);
       if (tick.overheatTripped) {
+        controllerRef.current?.recordOverheat(stage.id, tick.timestampMs);
         onOverheat?.(stage.id, tick.heat);
       }
     });
@@ -209,6 +243,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         savedNewPb,
       };
       setSummary(result);
+      controllerRef.current?.recordStageClear(result);
       onStageClear?.(result);
 
       if (svgRef.current) {
@@ -552,6 +587,11 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
         {extraHud}
       </div>
+
+      <AchievementToast
+        unlock={activeToast}
+        onDismiss={() => setActiveToast(null)}
+      />
     </div>
   );
 };
