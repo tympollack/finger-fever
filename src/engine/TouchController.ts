@@ -1,4 +1,8 @@
-import { findEarliestCollision } from './ccd';
+import {
+  findEarliestCollision,
+  pointToSegmentDistance,
+  sweptCircleVsSegment,
+} from './ccd';
 import type {
   CollisionEvent,
   HeatZoneModifier,
@@ -40,6 +44,7 @@ export class FingerTrajectoryTracker {
   private history: TrajectorySample[] = [];
   private scrapeCount = 0;
   private overheatTripCount = 0;
+  private overlappingSegmentIds = new Set<string>();
 
   constructor(config: TouchControllerConfig = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -133,9 +138,19 @@ export class FingerTrajectoryTracker {
       segments
     );
 
+    const nextOverlap = new Set<string>();
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const eff = this.config.fingerRadius + Math.max(0, (seg.thickness ?? 2) * 0.5);
+      if (pointToSegmentDistance(to, seg).distance <= eff) {
+        nextOverlap.add(seg.id);
+      }
+    }
+
     let collisionEvent: CollisionEvent | null = null;
     if (hit !== null) {
       this.scrapeCount += 1;
+      nextOverlap.add(hit.segment.id);
       collisionEvent = {
         segment: hit.segment,
         hitPoint: hit.point,
@@ -146,9 +161,11 @@ export class FingerTrajectoryTracker {
         speedPxPerSec,
         timestampMs,
         kind: hit.segment.kind ?? 'wall',
+        crossed: hit.crossed,
       };
       this.collisionListeners.forEach((listener) => listener(collisionEvent!));
     }
+    this.overlappingSegmentIds = nextOverlap;
 
     // 3. Emit velocity tick
     const tick: VelocityTickEvent = {
@@ -219,6 +236,89 @@ export class FingerTrajectoryTracker {
     this.active = false;
   }
 
+  /**
+   * Checks moving/dynamic hazards against a stationary finger during simulation
+   * ticks, detecting swept crossings even when a wall jumps across the finger
+   * between frames. Counts one scrape per contact entry.
+   */
+  checkDynamicHazards(
+    timestampMs: number,
+    currentSegments: readonly Segment2D[],
+    previousSegments?: readonly Segment2D[],
+    heatZone?: HeatZoneModifier
+  ): CollisionEvent | null {
+    if (!this.active || this.lastPos === null) {
+      return null;
+    }
+
+    const pos = this.lastPos;
+    const prevById = new Map<string, Segment2D>();
+    if (previousSegments) {
+      for (let i = 0; i < previousSegments.length; i++) {
+        prevById.set(previousSegments[i].id, previousSegments[i]);
+      }
+    }
+
+    const currentlyContacting = new Set<string>();
+    let firstNewEvent: CollisionEvent | null = null;
+
+    for (let i = 0; i < currentSegments.length; i++) {
+      const seg = currentSegments[i];
+      const eff = this.config.fingerRadius + Math.max(0, (seg.thickness ?? 2) * 0.5);
+      const distInfo = pointToSegmentDistance(pos, seg);
+      let isContact = distInfo.distance <= eff;
+      let hitPoint = distInfo.closest;
+      let normal = { x: 0, y: -1 };
+      let crossed = false;
+      let sweptHit = false;
+
+      const prev = prevById.get(seg.id);
+      if (prev) {
+        const dx = seg.x1 - prev.x1;
+        const dy = seg.y1 - prev.y1;
+        if (Math.hypot(dx, dy) > 1e-6) {
+          const relHit = sweptCircleVsSegment(
+            pos,
+            { x: pos.x - dx, y: pos.y - dy },
+            this.config.fingerRadius,
+            prev
+          );
+          if (relHit !== null) {
+            isContact = true;
+            sweptHit = true;
+            hitPoint = { x: relHit.point.x + dx * relHit.t, y: relHit.point.y + dy * relHit.t };
+            normal = relHit.normal;
+            crossed = relHit.crossed;
+          }
+        }
+      }
+
+      if (isContact) {
+        currentlyContacting.add(seg.id);
+        if (!this.overlappingSegmentIds.has(seg.id) && firstNewEvent === null) {
+          this.scrapeCount += 1;
+          firstNewEvent = {
+            segment: seg,
+            hitPoint,
+            normal,
+            t: sweptHit ? 0.5 : 0,
+            from: pos,
+            to: pos,
+            speedPxPerSec: 0,
+            timestampMs,
+            kind: seg.kind ?? 'wall',
+            crossed,
+          };
+          this.collisionListeners.forEach((listener) => listener(firstNewEvent!));
+        }
+      }
+    }
+
+    this.overlappingSegmentIds = currentlyContacting;
+    this.stepCooling(timestampMs, heatZone);
+    return firstNewEvent;
+  }
+
   reset(): void {
     this.active = false;
     this.lastPos = null;
@@ -229,6 +329,7 @@ export class FingerTrajectoryTracker {
     this.history = [];
     this.scrapeCount = 0;
     this.overheatTripCount = 0;
+    this.overlappingSegmentIds.clear();
   }
 
   getHeat(): number {

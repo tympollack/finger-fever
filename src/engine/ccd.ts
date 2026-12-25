@@ -149,74 +149,97 @@ export function sweptCircleVsSegment(
   const q0: Vec2 = { x: seg.x1, y: seg.y1 };
   const q1: Vec2 = { x: seg.x2, y: seg.y2 };
 
-  // Fast exact centerline intersection check eliminates high-speed tunneling
   const crossHit = segmentSegmentIntersection(from, to, q0, q1);
-  if (crossHit !== null) {
+  const crossed = crossHit !== null;
+
+  const startCheck = pointToSegmentDistance(from, seg);
+  if (startCheck.distance <= effectiveRadius) {
     const segDx = seg.x2 - seg.x1;
     const segDy = seg.y2 - seg.y1;
-    // Choose normal facing opposite to approach direction
-    let nx = -segDy;
-    let ny = segDx;
+    let nx = from.x - startCheck.closest.x;
+    let ny = from.y - startCheck.closest.y;
+    if (Math.hypot(nx, ny) <= EPS) {
+      nx = -segDy;
+      ny = segDx;
+      const moveX = to.x - from.x;
+      const moveY = to.y - from.y;
+      if (nx * moveX + ny * moveY > 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+    }
+    return {
+      segment: seg,
+      t: 0,
+      point: startCheck.closest,
+      normal: normalize(nx, ny),
+      distance: startCheck.distance,
+      crossed,
+    };
+  }
+
+  let hi: number;
+  let hitPoint: Vec2;
+  let hitDist: number;
+
+  if (crossHit !== null) {
+    hi = crossHit.t;
+    hitPoint = crossHit.point;
+    hitDist = 0;
+  } else {
+    const closest = segmentToSegmentClosest(from, to, q0, q1, seg);
+    if (closest.distance > effectiveRadius) {
+      return null;
+    }
+    hi = closest.t;
+    hitPoint = closest.point;
+    hitDist = closest.distance;
+  }
+
+  // Unified first-contact refinement so crossings and grazes share identical timing
+  let lo = 0;
+  for (let iter = 0; iter < 16; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const sample: Vec2 = {
+      x: from.x + (to.x - from.x) * mid,
+      y: from.y + (to.y - from.y) * mid,
+    };
+    const d = pointToSegmentDistance(sample, seg);
+    if (d.distance <= effectiveRadius) {
+      hi = mid;
+      hitPoint = d.closest;
+      hitDist = d.distance;
+    } else {
+      lo = mid;
+    }
+  }
+
+  const contactPos: Vec2 = {
+    x: from.x + (to.x - from.x) * hi,
+    y: from.y + (to.y - from.y) * hi,
+  };
+  const segDx = seg.x2 - seg.x1;
+  const segDy = seg.y2 - seg.y1;
+  let nx = contactPos.x - hitPoint.x;
+  let ny = contactPos.y - hitPoint.y;
+  if (Math.hypot(nx, ny) <= EPS) {
+    nx = -segDy;
+    ny = segDx;
     const moveX = to.x - from.x;
     const moveY = to.y - from.y;
     if (nx * moveX + ny * moveY > 0) {
       nx = -nx;
       ny = -ny;
     }
-    return {
-      segment: seg,
-      t: crossHit.t,
-      point: crossHit.point,
-      normal: normalize(nx, ny),
-      distance: 0,
-    };
   }
-
-  // Otherwise check swept-capsule proximity to handle thick/grazing touches
-  const closest = segmentToSegmentClosest(from, to, q0, q1, seg);
-  if (closest.distance > effectiveRadius) {
-    return null;
-  }
-
-  // Compute refined contact parameter t via binary search on start->closest when start is clear
-  const startCheck = pointToSegmentDistance(from, seg);
-  let hitT = closest.t;
-  let hitPoint = closest.point;
-  let hitDist = closest.distance;
-
-  if (startCheck.distance > effectiveRadius && closest.t > 0) {
-    let lo = 0;
-    let hi = closest.t;
-    for (let iter = 0; iter < 10; iter++) {
-      const mid = (lo + hi) * 0.5;
-      const sample: Vec2 = {
-        x: from.x + (to.x - from.x) * mid,
-        y: from.y + (to.y - from.y) * mid,
-      };
-      const d = pointToSegmentDistance(sample, seg);
-      if (d.distance <= effectiveRadius) {
-        hi = mid;
-        hitPoint = d.closest;
-        hitDist = d.distance;
-      } else {
-        lo = mid;
-      }
-    }
-    hitT = hi;
-  }
-
-  const contactPos: Vec2 = {
-    x: from.x + (to.x - from.x) * hitT,
-    y: from.y + (to.y - from.y) * hitT,
-  };
-  const normal = normalize(contactPos.x - hitPoint.x, contactPos.y - hitPoint.y);
 
   return {
     segment: seg,
-    t: hitT,
+    t: hi,
     point: hitPoint,
-    normal,
+    normal: normalize(nx, ny),
     distance: hitDist,
+    crossed,
   };
 }
 

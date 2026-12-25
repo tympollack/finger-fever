@@ -99,15 +99,73 @@ export function isPointInCircle(p: Vec2, zone: ZoneCircle): boolean {
 }
 
 /**
- * Generates a baseline rival ghost run from the stage's verified completion path.
+ * Finds the exact first parametric entry `t in [0, 1]` where segment `a -> b`
+ * enters circle `zone`, or `null` if it does not enter.
+ */
+function segmentCircleFirstEntry(
+  a: Vec2,
+  b: Vec2,
+  zone: ZoneCircle
+): { t: number; point: Vec2 } | null {
+  const startDist = Math.hypot(a.x - zone.x, a.y - zone.y);
+  if (startDist <= zone.radius) {
+    return { t: 0, point: { x: a.x, y: a.y } };
+  }
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const fx = a.x - zone.x;
+  const fy = a.y - zone.y;
+  const A = dx * dx + dy * dy;
+  if (A <= 1e-9) {
+    return null;
+  }
+  const B = 2 * (fx * dx + fy * dy);
+  const C = fx * fx + fy * fy - zone.radius * zone.radius;
+  const disc = B * B - 4 * A * C;
+  if (disc < 0) {
+    return null;
+  }
+  const sqrtDisc = Math.sqrt(disc);
+  const t1 = (-B - sqrtDisc) / (2 * A);
+  const t2 = (-B + sqrtDisc) / (2 * A);
+  const t = t1 >= 0 && t1 <= 1 ? t1 : t2 >= 0 && t2 <= 1 ? t2 : -1;
+  if (t < 0) {
+    return null;
+  }
+  return { t, point: { x: a.x + dx * t, y: a.y + dy * t } };
+}
+
+/**
+ * Generates a baseline rival ghost run from the stage's verified completion path,
+ * trimmed to its exact first entry into the finish zone circle so matching the
+ * baseline ties it fairly.
  */
 export function buildBaselineGhostFromStage(stage: StageDefinition): GhostRunPayload {
   const waypoints = stage.verifiedPath;
-  const totalTimeMs = waypoints[waypoints.length - 1]?.tMs ?? stage.parTimeMs;
+  const fallbackTotal = waypoints[waypoints.length - 1]?.tMs ?? stage.parTimeMs;
+
+  let finishEntryMs = fallbackTotal;
+  let finishPoint: Vec2 | null =
+    waypoints.length > 0
+      ? { x: waypoints[waypoints.length - 1].x, y: waypoints[waypoints.length - 1].y }
+      : null;
+
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i];
+    const b = waypoints[i + 1];
+    const entry = segmentCircleFirstEntry(a, b, stage.finish);
+    if (entry !== null) {
+      finishEntryMs = a.tMs + (b.tMs - a.tMs) * entry.t;
+      finishPoint = entry.point;
+      break;
+    }
+  }
+
+  const totalTimeMs = Math.round(finishEntryMs);
   const samples: GhostSample[] = [];
   const stepMs = 40; // 25Hz
 
-  for (let t = 0; t <= totalTimeMs; t += stepMs) {
+  for (let t = 0; t < totalTimeMs; t += stepMs) {
     let segIdx = 0;
     while (segIdx + 1 < waypoints.length - 1 && waypoints[segIdx + 1].tMs < t) {
       segIdx += 1;
@@ -120,6 +178,14 @@ export function buildBaselineGhostFromStage(stage: StageDefinition): GhostRunPay
       x: a.x + (b.x - a.x) * alpha,
       y: a.y + (b.y - a.y) * alpha,
       tMs: t,
+    });
+  }
+
+  if (finishPoint !== null) {
+    samples.push({
+      x: finishPoint.x,
+      y: finishPoint.y,
+      tMs: totalTimeMs,
     });
   }
 

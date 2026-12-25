@@ -53,6 +53,8 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [trail, setTrail] = useState<Vec2[]>([]);
   const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
   const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
+  const [runWarning, setRunWarning] = useState<string | null>(null);
+  const [ghostRevision, setGhostRevision] = useState<number>(0);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const particleRef = useRef<ParticleEmitterHandle>(null);
@@ -61,20 +63,27 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   );
   const recorderRef = useRef<RunTelemetryRecorder>(new RunTelemetryRecorder(25));
   const runStartMsRef = useRef<number>(0);
+  const prevTickElapsedRef = useRef<number>(0);
   const hitCheckpointsRef = useRef<Set<number>>(new Set());
+  const activePointerIdRef = useRef<number | null>(null);
+  const wallCrossedRef = useRef<boolean>(false);
 
   const ghostRenderer = useMemo(() => {
     const saved = GhostStorage.loadBest(stage.id);
     const baseline = buildBaselineGhostFromStage(stage);
     const chosen = saved && saved.totalTimeMs < baseline.totalTimeMs ? saved : baseline;
     return new GhostPlaybackRenderer(chosen);
-  }, [stage]);
+  }, [stage, ghostRevision]);
 
   // Subscribe to decoupled tracker collision and velocity streams
   useEffect(() => {
     const tracker = trackerRef.current;
     const unsubCollision = tracker.onCollision((event) => {
       setScrapes(tracker.getScrapeCount());
+      if (event.crossed) {
+        wallCrossedRef.current = true;
+        setRunWarning('Corridor breached — retry from GO to record a valid clear.');
+      }
       onCollision?.(event, stage.id);
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
@@ -101,23 +110,37 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     };
   }, [stage.id, onCollision, onOverheat]);
 
-  // Animation clock updating dynamic hazards and ghost playback smoothly
+  // Animation clock updating dynamic hazards, stationary collision checks, and ghost playback
   useEffect(() => {
     if (!isRunning) return;
     let rafId = 0;
     const tick = () => {
       const now = performance.now();
-      setElapsedMs(Math.max(0, now - runStartMsRef.current));
+      const nextElapsed = Math.max(0, now - runStartMsRef.current);
+      const prevElapsed = prevTickElapsedRef.current;
+      const lastPos = trackerRef.current.getLastPosition();
+      if (lastPos) {
+        const prevSegments = getActiveStageSegments(stage, prevElapsed);
+        const currSegments = getActiveStageSegments(stage, nextElapsed);
+        const zone = getHeatZoneAt(stage, lastPos);
+        trackerRef.current.checkDynamicHazards(now, currSegments, prevSegments, zone);
+      }
+      prevTickElapsedRef.current = nextElapsed;
+      setElapsedMs(nextElapsed);
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isRunning]);
+  }, [isRunning, stage]);
 
   const resetRun = useCallback(() => {
     trackerRef.current.reset();
     recorderRef.current.reset();
     hitCheckpointsRef.current.clear();
+    activePointerIdRef.current = null;
+    wallCrossedRef.current = false;
+    prevTickElapsedRef.current = 0;
+    setGhostRevision((rev) => rev + 1);
     setIsRunning(false);
     setElapsedMs(0);
     setHeat(0);
@@ -128,6 +151,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     setTrail([]);
     setLastSplit(null);
     setSummary(null);
+    setRunWarning(null);
   }, []);
 
   const selectStage = (nextId: number) => {
@@ -147,6 +171,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointerIdRef.current !== null) {
+      return;
+    }
     const pt = toStageCoords(e.clientX, e.clientY);
     if (!pt) return;
     if (!isPointInCircle(pt, stage.start)) {
@@ -155,8 +182,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
     e.currentTarget.setPointerCapture?.(e.pointerId);
     resetRun();
+    activePointerIdRef.current = e.pointerId;
     const now = performance.now();
     runStartMsRef.current = now;
+    prevTickElapsedRef.current = 0;
     trackerRef.current.beginTouch(pt.x, pt.y, now);
     recorderRef.current.start(stage.id, pt.x, pt.y, now);
     setPlayerPos(pt);
@@ -165,7 +194,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!isRunning) return;
+    if (!isRunning || activePointerIdRef.current !== e.pointerId) return;
     const pt = toStageCoords(e.clientX, e.clientY);
     if (!pt) return;
 
@@ -176,6 +205,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
     trackerRef.current.moveTouch(pt.x, pt.y, now, segments, zone);
     recorderRef.current.sample(pt.x, pt.y, now);
+    prevTickElapsedRef.current = runElapsed;
     setPlayerPos(pt);
     setTrail((prev) => [...prev.slice(-18), pt]);
     setElapsedMs(runElapsed);
@@ -192,12 +222,26 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       }
     });
 
-    // Finish zone completion
+    // Finish zone completion (require all checkpoints and no wall crossing)
     if (isPointInCircle(pt, stage.finish)) {
+      if (
+        hitCheckpointsRef.current.size < stage.checkpoints.length ||
+        wallCrossedRef.current
+      ) {
+        setRunWarning(
+          wallCrossedRef.current
+            ? 'Corridor breached — retry from GO to record a valid clear.'
+            : 'Pass all checkpoints cleanly before finishing.'
+        );
+        return;
+      }
+
       const payload = recorderRef.current.finish(pt.x, pt.y, now);
       const savedNewPb = GhostStorage.saveBest(payload);
       trackerRef.current.endTouch(now);
+      activePointerIdRef.current = null;
       setIsRunning(false);
+      setRunWarning(null);
 
       const ghostTotal = ghostRenderer.getTotalTimeMs();
       const result: FireFingerRunSummary = {
@@ -222,8 +266,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
-    if (!isRunning) return;
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isRunning || activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
     trackerRef.current.endTouch(performance.now());
     setIsRunning(false);
   };
@@ -240,11 +285,11 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
   return (
     <div
-      className="relative w-full h-full min-h-[calc(100vh-48px)] flex flex-col bg-slate-950 text-slate-100 select-none overflow-hidden"
+      className="relative flex-1 min-h-0 w-full flex flex-col bg-slate-950 text-slate-100 select-none overflow-hidden"
       data-testid="fire-finger-stage"
     >
       {/* Top Telemetry HUD */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-900/90 border-b border-slate-800">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900/90 border-b border-slate-800">
         <div className="flex items-center gap-1.5" role="tablist" aria-label="Stage Selector">
           {FIRE_FINGER_STAGES.map((s) => (
             <button
@@ -305,11 +350,26 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       </div>
 
       {/* Stage Banner & Arena */}
-      <div className="relative flex-1 flex items-center justify-center p-3">
-        <div className="relative w-full max-w-[680px] aspect-square rounded-2xl border border-slate-800 bg-slate-900/60 shadow-2xl overflow-hidden">
+      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center p-2 overflow-hidden">
+        <div
+          className="relative rounded-2xl border border-slate-800 bg-slate-900/60 shadow-2xl overflow-hidden"
+          style={{
+            width: 'min(100%, 680px, calc(100dvh - 120px))',
+            aspectRatio: '1 / 1',
+            maxHeight: '100%',
+          }}
+        >
           <div className="absolute top-2.5 left-3 z-10 pointer-events-none">
             <div className="text-sm font-black tracking-wide text-cyan-300">{stage.name}</div>
             <div className="text-[11px] text-slate-400">{stage.subtitle}</div>
+            {runWarning && (
+              <div
+                data-testid="run-warning"
+                className="mt-1 inline-block rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-400/40"
+              >
+                {runWarning}
+              </div>
+            )}
           </div>
 
           <svg
@@ -502,10 +562,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           {/* Post-Run Summary Overlay */}
           {summary && (
             <div
-              className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/80 p-6"
+              className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/80 p-4 overflow-y-auto"
               data-testid="fire-finger-summary"
             >
-              <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 text-center max-w-xs w-full shadow-2xl">
+              <div className="bg-slate-900 border border-slate-700 rounded-xl p-5 text-center max-w-xs w-full max-h-full overflow-y-auto shadow-2xl">
                 <div className="text-emerald-400 text-xs font-black uppercase tracking-widest mb-1">
                   Stage {summary.stageId} Cleared
                 </div>

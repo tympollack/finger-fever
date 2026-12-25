@@ -191,8 +191,12 @@ export const GhostStorage = {
       return false;
     }
     const compact = encodeCompactJson(payload);
-    storage.setItem(`${GHOST_STORAGE_PREFIX}${payload.stageId}`, JSON.stringify(compact));
-    return true;
+    try {
+      storage.setItem(`${GHOST_STORAGE_PREFIX}${payload.stageId}`, JSON.stringify(compact));
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   loadBest(stageId: number): GhostRunPayload | null {

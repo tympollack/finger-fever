@@ -35,6 +35,8 @@ export interface CcdHit {
   normal: Vec2;
   /** Distance from swept path to segment centerline at contact (0 if crossed). */
   distance: number;
+  /** True when the sweep centerline crossed through the segment. */
+  crossed: boolean;
 }
 
 export interface CollisionEvent {
@@ -47,6 +49,8 @@ export interface CollisionEvent {
   speedPxPerSec: number;
   timestampMs: number;
   kind: 'wall' | 'laser' | 'oscillator';
+  /** True when the sweep centerline crossed through the segment. */
+  crossed: boolean;
 }
 
 export interface VelocityTickEvent {
