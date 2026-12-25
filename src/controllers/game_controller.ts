@@ -26,6 +26,7 @@ export interface StageClearReport {
 export interface FireFingerGameControllerOptions {
   storage?: IAchievementStorageAdapter;
   sync?: IAchievementSyncAdapter;
+  autoFlush?: boolean;
   onUnlock?: (unlock: AchievementUnlockEvent) => void;
   stageId?: number;
 }
@@ -59,6 +60,7 @@ export class FireFingerGameController {
         options.storage ??
         new LocalStorageAdapter({ storageKey: 'fire_finger:achievements:v1' }),
       sync: options.sync,
+      autoFlush: options.autoFlush,
     });
 
     if (options.onUnlock) {

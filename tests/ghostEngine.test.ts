@@ -164,4 +164,29 @@ describe('Ghost Telemetry Recorder & Playback Engine', () => {
     expect(GhostStorage.saveBest(fast)).toBe(true);
     expect(GhostStorage.loadBest(1)?.totalTimeMs).toBe(4200);
   });
+
+  it('returns false without throwing when storage quota is exceeded', () => {
+    const throwingStorage: Storage = {
+      get length() { return 0; },
+      clear: () => {},
+      getItem: () => null,
+      key: () => null,
+      removeItem: () => {},
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    vi.stubGlobal('localStorage', throwingStorage);
+
+    const payload = {
+      stageId: 1,
+      version: 1 as const,
+      sampleRateHz: 25,
+      totalTimeMs: 4000,
+      checkpoints: [],
+      samples: [{ x: 10, y: 20, tMs: 0 }, { x: 90, y: 20, tMs: 4000 }],
+    };
+    expect(() => GhostStorage.saveBest(payload)).not.toThrow();
+    expect(GhostStorage.saveBest(payload)).toBe(false);
+  });
 });

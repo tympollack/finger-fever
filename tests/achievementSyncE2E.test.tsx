@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import {
   LocalStorageAdapter,
+  MemoryStorageAdapter,
   type StorageLike,
   type SupabaseUnlockClient,
 } from '@digitalcanopy/achievements';
@@ -13,7 +14,9 @@ import {
   type HubProfileBadge,
 } from '../src/achievements/hubProfileSync';
 import { HubProfileBadges } from '../src/components/HubProfileBadges';
+import { FireFingerStage } from '../src/components/FireFingerStage';
 import { FireFingerGameController } from '../src/controllers/game_controller';
+import { FIRE_FINGER_STAGES } from '../src/stages';
 
 function createFakeStorage(): StorageLike {
   const store = new Map<string, string>();
@@ -236,5 +239,56 @@ describe('End-to-End Unlock Sync & Hub Profile Surface', () => {
     render(<HubProfileBadges badges={[]} />);
     expect(screen.getByTestId('hub-profile-total-points')).toHaveTextContent('0 pts');
     expect(screen.getByTestId('hub-profile-empty')).toBeInTheDocument();
+  });
+
+  it('wires FireFingerStage directly to Hub sync and flushes queued unlocks on browser online event', async () => {
+    const platform = createMockSupabasePlatform(false);
+    const storage = new MemoryStorageAdapter();
+
+    render(
+      <FireFingerStage
+        supabaseClient={platform.client}
+        achievementStorage={storage}
+      />
+    );
+    const svg = screen.getByTestId('fire-finger-svg') as unknown as SVGSVGElement;
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 1000,
+      width: 1000,
+      height: 1000,
+      toJSON: () => {},
+    });
+
+    const path = FIRE_FINGER_STAGES[0].verifiedPath;
+    fireEvent.pointerDown(svg, { pointerId: 1, clientX: path[0].x, clientY: path[0].y });
+    for (let i = 0; i < path.length - 1; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      for (let s = 1; s <= 6; s++) {
+        const alpha = s / 6;
+        fireEvent.pointerMove(svg, {
+          pointerId: 1,
+          clientX: a.x + (b.x - a.x) * alpha,
+          clientY: a.y + (b.y - a.y) * alpha,
+        });
+      }
+    }
+
+    // Wait briefly to confirm offline clear does not sync remotely yet
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(platform.getUnlockedCount(platform.activeUserId)).toBe(0);
+
+    // Browser reconnect event automatically flushes queued unlocks to Hub RPC
+    platform.setOnline(true);
+    window.dispatchEvent(new Event('online'));
+
+    await waitFor(() => {
+      expect(platform.getUnlockedCount(platform.activeUserId)).toBeGreaterThanOrEqual(2);
+    });
   });
 });

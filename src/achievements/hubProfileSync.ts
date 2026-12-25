@@ -49,6 +49,79 @@ export function createFireFingerSyncAdapter(
   });
 }
 
+function resolveAccessToken(anonKey: string): string {
+  try {
+    if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') {
+      return anonKey;
+    }
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && /^sb-.*-auth-token$/.test(key)) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as { access_token?: string };
+        if (typeof parsed.access_token === 'string' && parsed.access_token.length > 0) {
+          return parsed.access_token;
+        }
+      }
+    }
+  } catch {
+    // Fall back to anon key if storage is restricted or unparsable.
+  }
+  return anonKey;
+}
+
+/**
+ * Builds a minimal authenticated PostgREST RPC client from Vite env vars
+ * (`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`) without adding an extra
+ * runtime SDK dependency. Returns `null` when unconfigured.
+ */
+export function createDefaultHubClientFromEnv(): SupabaseUnlockClient | null {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const baseUrl = env?.VITE_SUPABASE_URL?.trim();
+  const anonKey = env?.VITE_SUPABASE_ANON_KEY?.trim();
+  if (!baseUrl || !anonKey || typeof fetch !== 'function') {
+    return null;
+  }
+
+  const normalizedUrl = baseUrl.replace(/\/+$/, '');
+
+  const makeCaller = (schemaName: string) => ({
+    rpc: async (fn: string, args?: Record<string, unknown>) => {
+      try {
+        const token = resolveAccessToken(anonKey);
+        const res = await fetch(`${normalizedUrl}/rest/v1/rpc/${fn}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: anonKey,
+            Authorization: `Bearer ${token}`,
+            'Accept-Profile': schemaName,
+            'Content-Profile': schemaName,
+          },
+          body: JSON.stringify(args ?? {}),
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          return {
+            data: null,
+            error: new Error(`Hub RPC ${schemaName}.${fn} failed (${res.status}): ${text}`),
+          };
+        }
+        const data: unknown = await res.json().catch(() => null);
+        return { data, error: null };
+      } catch (err) {
+        return { data: null, error: err };
+      }
+    },
+  });
+
+  return {
+    schema: (name: string) => makeCaller(name),
+    rpc: (fn, args) => makeCaller('public').rpc(fn, args),
+  };
+}
+
 /**
  * Queries the Universal Hub Profile achievement surface via
  * `public.get_public_featured_achievements(p_user_id, p_featured_ids)`.

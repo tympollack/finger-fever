@@ -8,9 +8,9 @@ export const App: React.FC = () => {
   const [mode, setMode] = useState<GameMode>('rhythm');
 
   return (
-    <main className="w-full h-full min-h-screen flex flex-col bg-slate-950">
+    <main className="w-full h-dvh overflow-hidden flex flex-col bg-slate-950">
       <nav
-        className="z-50 flex items-center justify-center gap-2 py-2 px-4 bg-slate-950/95 border-b border-slate-800"
+        className="z-50 shrink-0 flex items-center justify-center gap-2 py-2 px-4 bg-slate-950/95 border-b border-slate-800"
         aria-label="Game Mode Switcher"
         data-testid="mode-switcher"
       >
@@ -40,7 +40,7 @@ export const App: React.FC = () => {
         </button>
       </nav>
 
-      <div className="flex-1">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {mode === 'maze' ? <FireFingerStage /> : <ArcadeStage />}
       </div>
     </main>

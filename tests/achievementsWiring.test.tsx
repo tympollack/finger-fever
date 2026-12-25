@@ -1,10 +1,28 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 import { MemoryStorageAdapter, type AchievementUnlockEvent } from '@digitalcanopy/achievements';
 import { FireFingerGameController } from '../src/controllers/game_controller';
 import { AchievementToast } from '../src/components/AchievementToast';
+import { FireFingerStage } from '../src/components/FireFingerStage';
+import { FIRE_FINGER_STAGES } from '../src/stages';
+
+function createMemoryLocalStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() { return store.size; },
+    clear: () => store.clear(),
+    getItem: (key: string) => store.get(key) ?? null,
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    removeItem: (key: string) => { store.delete(key); },
+    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+  };
+}
 
 describe('Fire Finger Achievement Wiring', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryLocalStorage());
+    vi.restoreAllMocks();
+  });
   it('unlocks fire_finger:first_burn on Stage 1 clear, shows toast, and deduplicates repeat clears', async () => {
     const unlocks: AchievementUnlockEvent[] = [];
     const controller = new FireFingerGameController({
@@ -119,5 +137,48 @@ describe('Fire Finger Achievement Wiring', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
 
     controller.dispose();
+  });
+
+  it('queues multiple unlocks from a single clear and displays each in order on dismiss', async () => {
+    render(<FireFingerStage achievementStorage={new MemoryStorageAdapter()} />);
+    const svg = screen.getByTestId('fire-finger-svg') as unknown as SVGSVGElement;
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 1000,
+      width: 1000,
+      height: 1000,
+      toJSON: () => {},
+    });
+
+    const path = FIRE_FINGER_STAGES[0].verifiedPath;
+    fireEvent.pointerDown(svg, { pointerId: 1, clientX: path[0].x, clientY: path[0].y });
+    for (let i = 0; i < path.length - 1; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      for (let s = 1; s <= 6; s++) {
+        const alpha = s / 6;
+        fireEvent.pointerMove(svg, {
+          pointerId: 1,
+          clientX: a.x + (b.x - a.x) * alpha,
+          clientY: a.y + (b.y - a.y) * alpha,
+        });
+      }
+    }
+
+    // First toast shows First Burn with queued remaining unlocks
+    const firstToast = await screen.findByTestId('achievement-toast');
+    expect(firstToast).toHaveAttribute('data-achievement-id', 'fire_finger:first_burn');
+    expect(screen.getByTestId('achievement-toast-queued')).toBeInTheDocument();
+
+    // Dismissing advances to Speed Demon instead of dropping earlier badges
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.getByTestId('achievement-toast')).toHaveAttribute(
+      'data-achievement-id',
+      'fire_finger:speed_demon'
+    );
   });
 });

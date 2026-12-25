@@ -71,7 +71,8 @@ describe('2D CCD & FingerTrajectoryTracker', () => {
     ]);
     expect(hit).not.toBeNull();
     expect(hit?.segment.id).toBe('near');
-    expect(hit?.t).toBeCloseTo(0.25);
+    // Effective radius = finger radius (2) + half thickness (1) = 3 -> contact at x=197 -> t = 97/400 = 0.2425
+    expect(hit?.t).toBeCloseTo(0.2425, 4);
 
     const grazed = sweptCircleVsSegment(
       { x: 194, y: 100 },
@@ -131,5 +132,72 @@ describe('2D CCD & FingerTrajectoryTracker', () => {
       heatMultiplier: 2,
     });
     expect(tracker.getHeat()).toBeGreaterThan(0);
+  });
+
+  it('ranks laser first contact before adjacent wall graze on Stage 2 seam', () => {
+    const divider: Segment2D = {
+      id: 's2-div1',
+      x1: 40,
+      y1: 640,
+      x2: 680,
+      y2: 640,
+      thickness: 4,
+      kind: 'wall',
+    };
+    const laser: Segment2D = {
+      id: 's2-laser1',
+      x1: 680,
+      y1: 640,
+      x2: 960,
+      y2: 640,
+      thickness: 6,
+      kind: 'laser',
+    };
+
+    const hitA = findEarliestCollision({ x: 682, y: 650 }, { x: 682, y: 630 }, 6, [
+      divider,
+      laser,
+    ]);
+    expect(hitA?.segment.id).toBe('s2-laser1');
+    expect(hitA?.segment.kind).toBe('laser');
+    expect(hitA?.crossed).toBe(true);
+
+    const hitB = findEarliestCollision({ x: 685, y: 651 }, { x: 685, y: 634 }, 6, [
+      divider,
+      laser,
+    ]);
+    expect(hitB?.segment.id).toBe('s2-laser1');
+    expect(hitB?.crossed).toBe(true);
+  });
+
+  it('detects moving oscillator hitting a stationary finger exactly once per contact', () => {
+    const tracker = new FingerTrajectoryTracker({ fingerRadius: 6 });
+    const hits: string[] = [];
+    tracker.onCollision((ev) => hits.push(ev.segment.id));
+
+    tracker.beginTouch(480, 820, 0);
+    const beforeSeg: Segment2D[] = [
+      { id: 'osc1', x1: 480, y1: 860, x2: 480, y2: 960, thickness: 8, kind: 'oscillator' },
+    ];
+    const overlappingSeg: Segment2D[] = [
+      { id: 'osc1', x1: 480, y1: 770, x2: 480, y2: 870, thickness: 8, kind: 'oscillator' },
+    ];
+    const afterSeg: Segment2D[] = [
+      { id: 'osc1', x1: 480, y1: 660, x2: 480, y2: 760, thickness: 8, kind: 'oscillator' },
+    ];
+
+    // Fast jump across stationary finger caught via relative swept check
+    tracker.checkDynamicHazards(100, overlappingSeg, beforeSeg);
+    expect(hits).toEqual(['osc1']);
+
+    // Sustained overlap next frame must NOT double-count
+    tracker.checkDynamicHazards(120, overlappingSeg, overlappingSeg);
+    expect(hits).toEqual(['osc1']);
+
+    // After separation (wall stays clear for a frame), a fresh contact counts again
+    tracker.checkDynamicHazards(140, afterSeg, overlappingSeg);
+    tracker.checkDynamicHazards(150, afterSeg, afterSeg);
+    tracker.checkDynamicHazards(160, overlappingSeg, afterSeg);
+    expect(hits).toEqual(['osc1', 'osc1']);
   });
 });

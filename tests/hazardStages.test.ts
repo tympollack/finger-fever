@@ -69,10 +69,14 @@ describe('Fire Finger Stages 1-5 & Dynamic Hazards', () => {
         expect(tracker.getHeat()).toBeLessThan(1);
       }
 
-      // Baseline ghost builds cleanly from verified path
+      // Baseline ghost trims to exact first entry into the finish circle
       const ghost = buildBaselineGhostFromStage(stage);
       expect(ghost.samples.length).toBeGreaterThan(20);
-      expect(ghost.totalTimeMs).toBe(totalTimeMs);
+      expect(ghost.totalTimeMs).toBeLessThan(totalTimeMs);
+      const lastSample = ghost.samples[ghost.samples.length - 1];
+      expect(Math.hypot(lastSample.x - stage.finish.x, lastSample.y - stage.finish.y)).toBeLessThanOrEqual(
+        stage.finish.radius + 0.5
+      );
     }
   });
 

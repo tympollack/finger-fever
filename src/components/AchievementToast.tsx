@@ -3,11 +3,13 @@ import type { AchievementUnlockEvent } from '@digitalcanopy/achievements';
 
 export interface AchievementToastProps {
   unlock: AchievementUnlockEvent | null;
+  queuedCount?: number;
   onDismiss?: () => void;
 }
 
 export const AchievementToast: React.FC<AchievementToastProps> = ({
   unlock,
+  queuedCount = 0,
   onDismiss,
 }) => {
   if (!unlock) {
@@ -26,8 +28,16 @@ export const AchievementToast: React.FC<AchievementToastProps> = ({
         ★
       </div>
       <div className="min-w-0">
-        <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-          Achievement Unlocked · +{unlock.points} pts
+        <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-amber-400">
+          <span>Achievement Unlocked · +{unlock.points} pts</span>
+          {queuedCount > 0 && (
+            <span
+              data-testid="achievement-toast-queued"
+              className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-200"
+            >
+              +{queuedCount} more
+            </span>
+          )}
         </div>
         <div className="text-sm font-bold text-white">{unlock.name}</div>
         <div className="text-xs text-slate-300">{unlock.description}</div>
