@@ -1,5 +1,5 @@
 import { sanitizeUrl, shortenUrl } from '@digitalcanopy/links';
-import { FIRE_FINGER_STAGES } from '../stages';
+import { CAMPAIGN_STAGES } from '../stages';
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://fingerfever.sunshade.icu';
 const MAX_SHARED_CLEAR_TIME_MS = 3_600_000;
@@ -31,7 +31,7 @@ export function parseSharedRunFromSearch(search: string): SharedRunResult | null
 
   const stageId = Number(rawStage);
   const clearTimeMs = Number(rawTime);
-  const validStage = FIRE_FINGER_STAGES.some((stage) => stage.id === stageId);
+  const validStage = CAMPAIGN_STAGES.some((stage) => stage.id === stageId);
   if (
     !validStage ||
     !Number.isSafeInteger(clearTimeMs) ||
