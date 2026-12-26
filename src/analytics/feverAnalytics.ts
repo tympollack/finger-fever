@@ -18,9 +18,11 @@ function resolveAnalyticsEndpoint(): string | undefined {
  * Returns the shared cookieless analytics client for Finger Fever.
  * Disables network dispatch automatically when no endpoint is configured.
  */
-export function getFeverAnalytics(): AnalyticsClient {
+export function getFeverAnalytics(endpointOverride?: string): AnalyticsClient {
   if (!sharedClient) {
-    const endpoint = resolveAnalyticsEndpoint();
+    const rawEndpoint =
+      endpointOverride !== undefined ? endpointOverride : resolveAnalyticsEndpoint();
+    const endpoint = rawEndpoint && rawEndpoint.trim().length > 0 ? rawEndpoint.trim() : undefined;
     sharedClient = createAnalyticsClient({
       appId: FINGER_FEVER_ANALYTICS_APP_ID,
       endpoint,

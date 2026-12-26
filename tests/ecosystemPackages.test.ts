@@ -6,7 +6,7 @@ import {
   trackFeverPageview,
 } from '../src/analytics/feverAnalytics';
 import { isAudioMuted, toggleAudioMute } from '../src/audio/gameAudio';
-import { buildStageShareUrl } from '../src/links/shareLinks';
+import { buildStageShareUrl, parseSharedRunFromSearch } from '../src/links/shareLinks';
 import { FEVER_THEME_COLORS } from '../src/theme/tokens';
 import { createDefaultHubClientFromEnv } from '../src/achievements/hubProfileSync';
 
@@ -31,7 +31,7 @@ describe('@digitalcanopy ecosystem package wiring', () => {
   });
 
   it('wires @digitalcanopy/analytics cookieless client safely when unconfigured', () => {
-    const client = getFeverAnalytics();
+    const client = getFeverAnalytics('');
     expect(client.appId).toBe('finger-fever');
     expect(trackFeverPageview('/')).toBe(false);
     expect(trackFeverEvent('stage_started', { stage_id: 1 })).toBe(false);
@@ -44,7 +44,27 @@ describe('@digitalcanopy ecosystem package wiring', () => {
     expect(clean).not.toContain('fbclid');
   });
 
-  it('returns null from @digitalcanopy/supabase browser client factory when env vars are unset', () => {
-    expect(createDefaultHubClientFromEnv()).toBeNull();
+  it('parses valid shared run query params and rejects invalid values', () => {
+    expect(parseSharedRunFromSearch('?stage=3&time=10842')).toEqual({
+      stageId: 3,
+      clearTimeMs: 10842,
+    });
+    expect(parseSharedRunFromSearch('')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=3')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=99&time=10842')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=3&time=0')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=3&time=-100')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=3abc&time=10842')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=3&time=10.5')).toBeNull();
+  });
+
+  it('returns null from @digitalcanopy/supabase browser client factory when env vars are unset or incomplete', () => {
+    expect(createDefaultHubClientFromEnv({ VITE_SUPABASE_URL: '', VITE_SUPABASE_ANON_KEY: '' })).toBeNull();
+    expect(
+      createDefaultHubClientFromEnv({
+        VITE_SUPABASE_URL: 'https://example.supabase.co',
+        VITE_SUPABASE_ANON_KEY: '',
+      })
+    ).toBeNull();
   });
 });

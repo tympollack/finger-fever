@@ -54,8 +54,11 @@ export function createFireFingerSyncAdapter(
  * Creates a canonical `@digitalcanopy/supabase/browser` client from Vite env vars
  * (`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`). Returns `null` when unconfigured.
  */
-export function createDefaultHubClientFromEnv(): SupabaseUnlockClient | null {
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+export function createDefaultHubClientFromEnv(
+  envOverride?: Record<string, string | undefined>
+): SupabaseUnlockClient | null {
+  const env =
+    envOverride ?? (import.meta as { env?: Record<string, string | undefined> }).env;
   const baseUrl = env?.VITE_SUPABASE_URL?.trim();
   const anonKey = env?.VITE_SUPABASE_ANON_KEY?.trim();
   if (!baseUrl || !anonKey) {

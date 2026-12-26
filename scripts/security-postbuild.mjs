@@ -41,8 +41,15 @@ const headers = buildSecurityHeaders({
   frameOptions: 'DENY',
 });
 
+const jsonEndpointHeaders = [
+  { key: 'Content-Type', value: 'application/json; charset=utf-8' },
+  { key: 'Cache-Control', value: 'no-store' },
+];
+
 const renderedHeaders = renderCloudflarePagesHeaders([
   { source: '/*', headers },
+  { source: '/api/health', headers: jsonEndpointHeaders },
+  { source: '/version.json', headers: jsonEndpointHeaders },
 ]);
 
 fs.mkdirSync(distDir, { recursive: true });

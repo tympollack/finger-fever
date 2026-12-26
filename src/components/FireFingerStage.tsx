@@ -25,7 +25,11 @@ import {
   RunTelemetryRecorder,
   type SplitDelta,
 } from '../ghost';
-import { createShareableRunLink } from '../links/shareLinks';
+import {
+  buildStageShareUrl,
+  createShareableRunLink,
+  type SharedRunResult,
+} from '../links/shareLinks';
 import {
   FIRE_FINGER_STAGES,
   buildBaselineGhostFromStage,
@@ -56,6 +60,9 @@ export interface FireFingerStageProps {
   extraHud?: React.ReactNode;
   supabaseClient?: SupabaseUnlockClient | null;
   achievementStorage?: IAchievementStorageAdapter;
+  initialStageId?: number;
+  sharedRun?: SharedRunResult | null;
+  onDismissSharedRun?: () => void;
 }
 
 export const FireFingerStage: React.FC<FireFingerStageProps> = ({
@@ -65,8 +72,17 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   extraHud,
   supabaseClient,
   achievementStorage,
+  initialStageId,
+  sharedRun = null,
+  onDismissSharedRun,
 }) => {
-  const [stageId, setStageId] = useState<number>(1);
+  const [stageId, setStageId] = useState<number>(() => {
+    const requested = initialStageId ?? sharedRun?.stageId;
+    return requested !== undefined && FIRE_FINGER_STAGES.some((s) => s.id === requested)
+      ? requested
+      : 1;
+  });
+  const [activeSharedRun, setActiveSharedRun] = useState<SharedRunResult | null>(sharedRun);
   const stage = useMemo(() => getStageById(stageId), [stageId]);
 
   const [isRunning, setIsRunning] = useState(false);
@@ -79,7 +95,8 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [trail, setTrail] = useState<Vec2[]>([]);
   const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
   const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
-  const [shareStatus, setShareStatus] = useState<'idle' | 'copied'>('idle');
+  const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [toastQueue, setToastQueue] = useState<AchievementUnlockEvent[]>([]);
   const [runWarning, setRunWarning] = useState<string | null>(null);
   const [ghostRevision, setGhostRevision] = useState<number>(0);
@@ -225,6 +242,37 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [isRunning, stage]);
 
+  useEffect(() => {
+    setActiveSharedRun(sharedRun);
+    if (sharedRun && FIRE_FINGER_STAGES.some((s) => s.id === sharedRun.stageId)) {
+      setStageId(sharedRun.stageId);
+    }
+  }, [sharedRun]);
+
+  useEffect(() => {
+    if (!summary) {
+      setShareUrl(null);
+      return;
+    }
+
+    const directUrl = buildStageShareUrl(summary.stageId, summary.clearTimeMs);
+    setShareUrl(directUrl);
+    let cancelled = false;
+    void createShareableRunLink(summary.stageId, summary.clearTimeMs).then((resolved) => {
+      if (!cancelled) {
+        setShareUrl(resolved);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [summary]);
+
+  const dismissSharedRun = useCallback(() => {
+    setActiveSharedRun(null);
+    onDismissSharedRun?.();
+  }, [onDismissSharedRun]);
+
   const resetRun = useCallback(() => {
     trackerRef.current.reset();
     recorderRef.current.reset();
@@ -244,12 +292,44 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     setLastSplit(null);
     setSummary(null);
     setShareStatus('idle');
+    setShareUrl(null);
     setRunWarning(null);
   }, []);
 
   const selectStage = (nextId: number) => {
+    if (activeSharedRun) {
+      dismissSharedRun();
+    }
     setStageId(nextId);
     resetRun();
+  };
+
+  const handleShareClick = () => {
+    if (!summary) return;
+    const urlToCopy = shareUrl ?? buildStageShareUrl(summary.stageId, summary.clearTimeMs);
+    setShareUrl(urlToCopy);
+
+    if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
+      setShareStatus('failed');
+      return;
+    }
+
+    let writePromise: Promise<void>;
+    try {
+      writePromise = navigator.clipboard.writeText(urlToCopy);
+    } catch {
+      setShareStatus('failed');
+      return;
+    }
+
+    void writePromise.then(
+      () => {
+        setShareStatus('copied');
+      },
+      () => {
+        setShareStatus('failed');
+      }
+    );
   };
 
   const toStageCoords = (clientX: number, clientY: number): Vec2 | null => {
@@ -275,6 +355,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
     e.currentTarget.setPointerCapture?.(e.pointerId);
     unlockGameAudio();
+    if (activeSharedRun) {
+      dismissSharedRun();
+    }
     resetRun();
     activePointerIdRef.current = e.pointerId;
     const now = performance.now();
@@ -661,6 +744,39 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
           <ParticleEmitter ref={particleRef} />
 
+          {/* Read-only Shared Run Result Overlay */}
+          {activeSharedRun && !summary && (
+            <div
+              className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/80 p-4 overflow-y-auto"
+              data-testid="shared-run-banner"
+            >
+              <div className="bg-slate-900 border border-indigo-500/50 rounded-xl p-5 text-center max-w-xs w-full shadow-2xl">
+                <div className="text-indigo-300 text-xs font-black uppercase tracking-widest mb-1">
+                  Shared Run · Stage {activeSharedRun.stageId}
+                </div>
+                <div
+                  className="text-3xl font-black font-mono text-white mb-2"
+                  data-testid="shared-run-time"
+                >
+                  {(activeSharedRun.clearTimeMs / 1000).toFixed(2)}s
+                </div>
+                <p className="text-xs text-slate-300 mb-5">
+                  Can you beat this time? Viewing a shared result never changes your personal best or achievements.
+                </p>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={dismissSharedRun}
+                    data-testid="shared-run-play-button"
+                    className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold uppercase"
+                  >
+                    Play Stage {activeSharedRun.stageId}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Post-Run Summary Overlay */}
           {summary && (
             <div
@@ -699,20 +815,15 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      void createShareableRunLink(summary.stageId, summary.clearTimeMs).then(
-                        async (url) => {
-                          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                            await navigator.clipboard.writeText(url).catch(() => {});
-                          }
-                          setShareStatus('copied');
-                        }
-                      );
-                    }}
+                    onClick={handleShareClick}
                     data-testid="share-run-button"
                     className="px-3 py-2 rounded-lg bg-indigo-500/80 hover:bg-indigo-400 text-white text-xs font-bold uppercase"
                   >
-                    {shareStatus === 'copied' ? 'Copied' : 'Share'}
+                    {shareStatus === 'copied'
+                      ? 'Copied'
+                      : shareStatus === 'failed'
+                        ? 'Copy Link'
+                        : 'Share'}
                   </button>
                   {summary.stageId < FIRE_FINGER_STAGES.length && (
                     <button
@@ -724,6 +835,22 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                     </button>
                   )}
                 </div>
+                {shareStatus === 'failed' && shareUrl && (
+                  <div className="mt-3 text-left">
+                    <div className="text-[11px] text-amber-300 mb-1">
+                      Clipboard unavailable — copy this link manually:
+                    </div>
+                    <input
+                      type="text"
+                      readOnly
+                      value={shareUrl}
+                      data-testid="share-url-input"
+                      aria-label="Shareable run URL"
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1.5 text-[11px] font-mono text-slate-200 select-all"
+                    />
+                  </div>
+                )}
               </div>
             </div>
           )}

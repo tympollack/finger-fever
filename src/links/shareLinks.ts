@@ -1,6 +1,48 @@
 import { sanitizeUrl, shortenUrl } from '@digitalcanopy/links';
+import { FIRE_FINGER_STAGES } from '../stages';
 
 const DEFAULT_PUBLIC_ORIGIN = 'https://fingerfever.sunshade.icu';
+const MAX_SHARED_CLEAR_TIME_MS = 3_600_000;
+
+export interface SharedRunResult {
+  stageId: number;
+  clearTimeMs: number;
+}
+
+/**
+ * Parses and validates shared run query parameters (`?stage=3&time=10842`).
+ * Returns `null` when missing or invalid so normal app boot is unaffected.
+ */
+export function parseSharedRunFromSearch(search: string): SharedRunResult | null {
+  if (!search) {
+    return null;
+  }
+
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const rawStage = params.get('stage');
+  const rawTime = params.get('time');
+  if (rawStage === null || rawTime === null) {
+    return null;
+  }
+
+  if (!/^\d+$/.test(rawStage) || !/^\d+$/.test(rawTime)) {
+    return null;
+  }
+
+  const stageId = Number(rawStage);
+  const clearTimeMs = Number(rawTime);
+  const validStage = FIRE_FINGER_STAGES.some((stage) => stage.id === stageId);
+  if (
+    !validStage ||
+    !Number.isSafeInteger(clearTimeMs) ||
+    clearTimeMs <= 0 ||
+    clearTimeMs > MAX_SHARED_CLEAR_TIME_MS
+  ) {
+    return null;
+  }
+
+  return { stageId, clearTimeMs };
+}
 
 /**
  * Builds a surveillance-free canonical URL for sharing a Finger Fever run.
