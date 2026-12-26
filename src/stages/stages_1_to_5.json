@@ -1,0 +1,243 @@
+[
+  {
+    "id": 1,
+    "name": "Stage 1: Ignition Bend",
+    "subtitle": "Straightaway & Curves",
+    "difficulty": "easy",
+    "parTimeMs": 12000,
+    "start": { "x": 120, "y": 820, "radius": 52 },
+    "finish": { "x": 860, "y": 180, "radius": 52 },
+    "checkpoints": [
+      { "x": 820, "y": 660, "radius": 78 },
+      { "x": 180, "y": 340, "radius": 78 }
+    ],
+    "walls": [
+      { "id": "s1-top", "x1": 40, "y1": 40, "x2": 960, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s1-right", "x1": 960, "y1": 40, "x2": 960, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s1-bottom", "x1": 960, "y1": 960, "x2": 40, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s1-left", "x1": 40, "y1": 960, "x2": 40, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s1-div1", "x1": 40, "y1": 660, "x2": 700, "y2": 660, "thickness": 4, "kind": "wall" },
+      { "id": "s1-div2", "x1": 300, "y1": 340, "x2": 960, "y2": 340, "thickness": 4, "kind": "wall" }
+    ],
+    "lasers": [],
+    "oscillators": [],
+    "overheatCorridors": [],
+    "verifiedPath": [
+      { "x": 120, "y": 820, "tMs": 0 },
+      { "x": 820, "y": 820, "tMs": 2600 },
+      { "x": 820, "y": 500, "tMs": 4200 },
+      { "x": 180, "y": 500, "tMs": 6800 },
+      { "x": 180, "y": 180, "tMs": 8400 },
+      { "x": 860, "y": 180, "tMs": 10800 }
+    ]
+  },
+  {
+    "id": 2,
+    "name": "Stage 2: Pulse Gate",
+    "subtitle": "Pulsing Laser Chokepoint",
+    "difficulty": "medium",
+    "parTimeMs": 14000,
+    "start": { "x": 120, "y": 820, "radius": 52 },
+    "finish": { "x": 860, "y": 180, "radius": 52 },
+    "checkpoints": [
+      { "x": 820, "y": 600, "radius": 78 },
+      { "x": 180, "y": 300, "radius": 78 }
+    ],
+    "walls": [
+      { "id": "s2-top", "x1": 40, "y1": 40, "x2": 960, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s2-right", "x1": 960, "y1": 40, "x2": 960, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s2-bottom", "x1": 960, "y1": 960, "x2": 40, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s2-left", "x1": 40, "y1": 960, "x2": 40, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s2-div1", "x1": 40, "y1": 640, "x2": 680, "y2": 640, "thickness": 4, "kind": "wall" },
+      { "id": "s2-div2", "x1": 320, "y1": 360, "x2": 960, "y2": 360, "thickness": 4, "kind": "wall" }
+    ],
+    "lasers": [
+      {
+        "id": "s2-laser1",
+        "segment": { "id": "s2-laser1", "x1": 680, "y1": 640, "x2": 960, "y2": 640, "thickness": 6, "kind": "laser" },
+        "startTimeMs": 0,
+        "cycleDurationMs": 4000,
+        "openDurationMs": 2000,
+        "phaseOffsetMs": 2000
+      },
+      {
+        "id": "s2-laser2",
+        "segment": { "id": "s2-laser2", "x1": 40, "y1": 360, "x2": 320, "y2": 360, "thickness": 6, "kind": "laser" },
+        "startTimeMs": 0,
+        "cycleDurationMs": 4000,
+        "openDurationMs": 2000,
+        "phaseOffsetMs": 2000
+      }
+    ],
+    "oscillators": [],
+    "overheatCorridors": [],
+    "verifiedPath": [
+      { "x": 120, "y": 820, "tMs": 0 },
+      { "x": 820, "y": 820, "tMs": 2600 },
+      { "x": 820, "y": 500, "tMs": 3800 },
+      { "x": 180, "y": 500, "tMs": 6400 },
+      { "x": 180, "y": 180, "tMs": 7600 },
+      { "x": 860, "y": 180, "tMs": 10800 }
+    ]
+  },
+  {
+    "id": 3,
+    "name": "Stage 3: Piston Alley",
+    "subtitle": "Moving Oscillator Walls",
+    "difficulty": "medium",
+    "parTimeMs": 15000,
+    "start": { "x": 120, "y": 820, "radius": 52 },
+    "finish": { "x": 860, "y": 180, "radius": 52 },
+    "checkpoints": [
+      { "x": 820, "y": 660, "radius": 78 },
+      { "x": 180, "y": 340, "radius": 78 }
+    ],
+    "walls": [
+      { "id": "s3-top", "x1": 40, "y1": 40, "x2": 960, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s3-right", "x1": 960, "y1": 40, "x2": 960, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s3-bottom", "x1": 960, "y1": 960, "x2": 40, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s3-left", "x1": 40, "y1": 960, "x2": 40, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s3-div1", "x1": 40, "y1": 660, "x2": 680, "y2": 660, "thickness": 4, "kind": "wall" },
+      { "id": "s3-div2", "x1": 320, "y1": 340, "x2": 960, "y2": 340, "thickness": 4, "kind": "wall" }
+    ],
+    "lasers": [],
+    "oscillators": [
+      {
+        "id": "s3-osc1",
+        "baseSegment": { "id": "s3-osc1", "x1": 480, "y1": 750, "x2": 480, "y2": 850, "thickness": 8, "kind": "oscillator" },
+        "ampX": 0,
+        "ampY": 120,
+        "periodMs": 4000,
+        "phaseRad": -1.57079632679
+      },
+      {
+        "id": "s3-osc2",
+        "baseSegment": { "id": "s3-osc2", "x1": 500, "y1": 140, "x2": 500, "y2": 240, "thickness": 8, "kind": "oscillator" },
+        "ampX": 0,
+        "ampY": 110,
+        "periodMs": 4000,
+        "phaseRad": -1.57079632679
+      }
+    ],
+    "overheatCorridors": [],
+    "verifiedPath": [
+      { "x": 120, "y": 820, "tMs": 0 },
+      { "x": 480, "y": 820, "tMs": 2000 },
+      { "x": 820, "y": 820, "tMs": 3600 },
+      { "x": 820, "y": 500, "tMs": 5200 },
+      { "x": 180, "y": 500, "tMs": 7600 },
+      { "x": 180, "y": 180, "tMs": 8800 },
+      { "x": 500, "y": 180, "tMs": 10000 },
+      { "x": 860, "y": 180, "tMs": 11800 }
+    ]
+  },
+  {
+    "id": 4,
+    "name": "Stage 4: Thermal Trench",
+    "subtitle": "Overheat Corridor (Decelerate!)",
+    "difficulty": "hard",
+    "parTimeMs": 18000,
+    "start": { "x": 120, "y": 820, "radius": 52 },
+    "finish": { "x": 860, "y": 180, "radius": 52 },
+    "checkpoints": [
+      { "x": 820, "y": 660, "radius": 78 },
+      { "x": 180, "y": 340, "radius": 78 }
+    ],
+    "walls": [
+      { "id": "s4-top", "x1": 40, "y1": 40, "x2": 960, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s4-right", "x1": 960, "y1": 40, "x2": 960, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s4-bottom", "x1": 960, "y1": 960, "x2": 40, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s4-left", "x1": 40, "y1": 960, "x2": 40, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s4-div1", "x1": 40, "y1": 660, "x2": 700, "y2": 660, "thickness": 4, "kind": "wall" },
+      { "id": "s4-div2", "x1": 300, "y1": 340, "x2": 960, "y2": 340, "thickness": 4, "kind": "wall" }
+    ],
+    "lasers": [],
+    "oscillators": [],
+    "overheatCorridors": [
+      {
+        "id": "s4-heat1",
+        "x": 240,
+        "y": 360,
+        "width": 520,
+        "height": 280,
+        "modifier": {
+          "safeVelocityPxPerSec": 150,
+          "heatMultiplier": 1.8,
+          "ambientHeatPerSec": 0
+        }
+      }
+    ],
+    "verifiedPath": [
+      { "x": 120, "y": 820, "tMs": 0 },
+      { "x": 820, "y": 820, "tMs": 2800 },
+      { "x": 820, "y": 500, "tMs": 4400 },
+      { "x": 180, "y": 500, "tMs": 10800 },
+      { "x": 180, "y": 180, "tMs": 12400 },
+      { "x": 860, "y": 180, "tMs": 15200 }
+    ]
+  },
+  {
+    "id": 5,
+    "name": "Stage 5: Solar Gauntlet",
+    "subtitle": "Combined Hazards",
+    "difficulty": "expert",
+    "parTimeMs": 23000,
+    "start": { "x": 120, "y": 820, "radius": 52 },
+    "finish": { "x": 860, "y": 180, "radius": 52 },
+    "checkpoints": [
+      { "x": 820, "y": 600, "radius": 78 },
+      { "x": 180, "y": 300, "radius": 78 }
+    ],
+    "walls": [
+      { "id": "s5-top", "x1": 40, "y1": 40, "x2": 960, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s5-right", "x1": 960, "y1": 40, "x2": 960, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s5-bottom", "x1": 960, "y1": 960, "x2": 40, "y2": 960, "thickness": 4, "kind": "wall" },
+      { "id": "s5-left", "x1": 40, "y1": 960, "x2": 40, "y2": 40, "thickness": 4, "kind": "wall" },
+      { "id": "s5-div1", "x1": 40, "y1": 640, "x2": 680, "y2": 640, "thickness": 4, "kind": "wall" },
+      { "id": "s5-div2", "x1": 320, "y1": 360, "x2": 960, "y2": 360, "thickness": 4, "kind": "wall" }
+    ],
+    "lasers": [
+      {
+        "id": "s5-laser1",
+        "segment": { "id": "s5-laser1", "x1": 680, "y1": 640, "x2": 960, "y2": 640, "thickness": 6, "kind": "laser" },
+        "startTimeMs": 0,
+        "cycleDurationMs": 4000,
+        "openDurationMs": 2000,
+        "phaseOffsetMs": 2000
+      }
+    ],
+    "oscillators": [
+      {
+        "id": "s5-osc1",
+        "baseSegment": { "id": "s5-osc1", "x1": 500, "y1": 140, "x2": 500, "y2": 240, "thickness": 8, "kind": "oscillator" },
+        "ampX": 0,
+        "ampY": 110,
+        "periodMs": 4000,
+        "phaseRad": -1.57079632679
+      }
+    ],
+    "overheatCorridors": [
+      {
+        "id": "s5-heat1",
+        "x": 240,
+        "y": 380,
+        "width": 520,
+        "height": 240,
+        "modifier": {
+          "safeVelocityPxPerSec": 160,
+          "heatMultiplier": 1.6,
+          "ambientHeatPerSec": 0
+        }
+      }
+    ],
+    "verifiedPath": [
+      { "x": 120, "y": 820, "tMs": 0 },
+      { "x": 820, "y": 820, "tMs": 2400 },
+      { "x": 820, "y": 500, "tMs": 3600 },
+      { "x": 180, "y": 500, "tMs": 10000 },
+      { "x": 180, "y": 180, "tMs": 12400 },
+      { "x": 500, "y": 180, "tMs": 14000 },
+      { "x": 860, "y": 180, "tMs": 16000 }
+    ]
+  }
+]
