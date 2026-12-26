@@ -124,7 +124,7 @@ export function createDefaultHubClientFromEnv(): SupabaseUnlockClient | null {
 
 /**
  * Queries the Universal Hub Profile achievement surface via
- * `public.get_public_featured_achievements(p_user_id, p_featured_ids)`.
+ * `public.get_public_profile_achievements(p_user_id, p_featured_ids)`.
  */
 export async function fetchHubProfileBadges(
   supabaseClient: SupabaseUnlockClient,
@@ -136,7 +136,7 @@ export async function fetchHubProfileBadges(
       ? supabaseClient.schema('public')
       : supabaseClient;
 
-  const { data, error } = await caller.rpc('get_public_featured_achievements', {
+  const { data, error } = await caller.rpc('get_public_profile_achievements', {
     p_user_id: userId,
     p_featured_ids: achievementKeys.slice(),
   });
