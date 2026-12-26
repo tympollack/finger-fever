@@ -79,7 +79,7 @@ function createMockSupabasePlatform(initialOnline: boolean) {
         };
       }
 
-      if (schemaName === 'public' && fn === 'get_public_featured_achievements') {
+      if (schemaName === 'public' && fn === 'get_public_profile_achievements') {
         const userId = String(args?.p_user_id ?? '');
         const requested = Array.isArray(args?.p_featured_ids)
           ? (args.p_featured_ids as string[])
