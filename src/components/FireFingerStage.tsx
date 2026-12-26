@@ -9,6 +9,14 @@ import {
   createDefaultHubClientFromEnv,
   createFireFingerSyncAdapter,
 } from '../achievements/hubProfileSync';
+import { trackFeverEvent } from '../analytics/feverAnalytics';
+import {
+  playOverheatSound,
+  playStageClearSound,
+  playUnlockSound,
+  playWallHitSound,
+  unlockGameAudio,
+} from '../audio/gameAudio';
 import { FireFingerGameController } from '../controllers/game_controller';
 import { FingerTrajectoryTracker, type CollisionEvent, type Vec2 } from '../engine';
 import {
@@ -17,6 +25,7 @@ import {
   RunTelemetryRecorder,
   type SplitDelta,
 } from '../ghost';
+import { createShareableRunLink } from '../links/shareLinks';
 import {
   FIRE_FINGER_STAGES,
   buildBaselineGhostFromStage,
@@ -27,6 +36,7 @@ import {
   isLaserOpen,
   isPointInCircle,
 } from '../stages';
+import { FEVER_THEME_COLORS } from '../theme/tokens';
 import { AchievementToast } from './AchievementToast';
 import { ParticleEmitter, ParticleEmitterHandle } from './ParticleEmitter';
 
@@ -69,6 +79,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [trail, setTrail] = useState<Vec2[]>([]);
   const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
   const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
+  const [shareStatus, setShareStatus] = useState<'idle' | 'copied'>('idle');
   const [toastQueue, setToastQueue] = useState<AchievementUnlockEvent[]>([]);
   const [runWarning, setRunWarning] = useState<string | null>(null);
   const [ghostRevision, setGhostRevision] = useState<number>(0);
@@ -97,6 +108,11 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       sync,
       autoFlush: Boolean(sync),
       onUnlock: (unlock) => {
+        playUnlockSound();
+        trackFeverEvent('achievement_unlocked', {
+          achievement_id: unlock.achievementId,
+          points: unlock.points,
+        });
         setToastQueue((prev) =>
           prev.some((item) => item.achievementId === unlock.achievementId)
             ? prev
@@ -107,7 +123,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           particleRef.current?.emitShockwave(
             rect.width * 0.5,
             rect.height * 0.5,
-            '#fbbf24'
+            FEVER_THEME_COLORS.amber
           );
         }
       },
@@ -156,12 +172,15 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         setRunWarning('Corridor breached — retry from GO to record a valid clear.');
       }
       onCollision?.(event, stage.id);
+      playWallHitSound(event.kind, tracker.getHeat());
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
         particleRef.current?.emitShockwave(
           (event.hitPoint.x / 1000) * rect.width,
           (event.hitPoint.y / 1000) * rect.height,
-          event.kind === 'laser' ? '#f43f5e' : '#f59e0b'
+          event.kind === 'laser'
+            ? FEVER_THEME_COLORS.error
+            : FEVER_THEME_COLORS.warning
         );
       }
     });
@@ -171,6 +190,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       setSpeed(Math.round(tick.speedPxPerSec));
       setIsOverheated(tick.isOverheated);
       if (tick.overheatTripped) {
+        playOverheatSound();
         controllerRef.current?.recordOverheat(stage.id, tick.timestampMs);
         onOverheat?.(stage.id, tick.heat);
       }
@@ -223,6 +243,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     setTrail([]);
     setLastSplit(null);
     setSummary(null);
+    setShareStatus('idle');
     setRunWarning(null);
   }, []);
 
@@ -253,6 +274,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     }
 
     e.currentTarget.setPointerCapture?.(e.pointerId);
+    unlockGameAudio();
     resetRun();
     activePointerIdRef.current = e.pointerId;
     const now = performance.now();
@@ -260,6 +282,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     prevTickElapsedRef.current = 0;
     trackerRef.current.beginTouch(pt.x, pt.y, now);
     recorderRef.current.start(stage.id, pt.x, pt.y, now);
+    trackFeverEvent('stage_started', { stage_id: stage.id });
     setPlayerPos(pt);
     setTrail([pt]);
     setIsRunning(true);
@@ -325,6 +348,12 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         savedNewPb,
       };
       setSummary(result);
+      playStageClearSound();
+      trackFeverEvent('stage_cleared', {
+        stage_id: result.stageId,
+        clear_time_ms: result.clearTimeMs,
+        scrapes: result.scrapeCount,
+      });
       controllerRef.current?.recordStageClear(result);
       onStageClear?.(result);
 
@@ -333,7 +362,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         particleRef.current?.emitShockwave(
           (stage.finish.x / 1000) * rect.width,
           (stage.finish.y / 1000) * rect.height,
-          '#10b981'
+          FEVER_THEME_COLORS.success
         );
       }
     }
@@ -667,6 +696,23 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                     className="px-4 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold uppercase"
                   >
                     Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void createShareableRunLink(summary.stageId, summary.clearTimeMs).then(
+                        async (url) => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                            await navigator.clipboard.writeText(url).catch(() => {});
+                          }
+                          setShareStatus('copied');
+                        }
+                      );
+                    }}
+                    data-testid="share-run-button"
+                    className="px-3 py-2 rounded-lg bg-indigo-500/80 hover:bg-indigo-400 text-white text-xs font-bold uppercase"
+                  >
+                    {shareStatus === 'copied' ? 'Copied' : 'Share'}
                   </button>
                   {summary.stageId < FIRE_FINGER_STAGES.length && (
                     <button

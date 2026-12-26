@@ -55,8 +55,11 @@ jobs:
       - name: Build Static Assets
         run: npm run build
 
-      - name: Verify Cloudflare Pages SPA Rewrite Artifact
-        run: test -f dist/_redirects && grep -q '/index.html' dist/_redirects
+      - name: Verify Cloudflare Pages Artifacts (_redirects, _headers, /api/health)
+        run: |
+          test -f dist/_redirects && grep -q '/index.html' dist/_redirects
+          test -f dist/_headers && grep -q 'Content-Security-Policy' dist/_headers
+          test -f dist/api/health && grep -q 'finger-fever' dist/api/health
 
       - name: Check Cloudflare Secret Configuration
         if: github.event_name != 'pull_request' && (env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == '')
