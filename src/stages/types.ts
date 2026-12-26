@@ -47,6 +47,9 @@ export interface StageDefinition {
   subtitle: string;
   difficulty: 'easy' | 'medium' | 'hard' | 'expert';
   parTimeMs: number;
+  stageKey?: string;
+  isDaily?: boolean;
+  seed?: string;
   start: ZoneCircle;
   finish: ZoneCircle;
   checkpoints: ZoneCircle[];

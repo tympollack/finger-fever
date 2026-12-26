@@ -1,5 +1,6 @@
 import type { HeatZoneModifier, Segment2D, Vec2 } from '../engine/types';
 import type { GhostRunPayload, GhostSample, CheckpointSplit } from '../ghost/types';
+import { CAMPAIGN_STAGES_6_TO_15 } from './campaignStages';
 import rawStages from './stages_1_to_5.json';
 import type {
   OscillatorWallHazard,
@@ -11,9 +12,14 @@ import type {
 export const FIRE_FINGER_STAGES: readonly StageDefinition[] =
   rawStages as unknown as StageDefinition[];
 
+export const CAMPAIGN_STAGES: readonly StageDefinition[] = [
+  ...FIRE_FINGER_STAGES,
+  ...CAMPAIGN_STAGES_6_TO_15,
+];
+
 export function getStageById(stageId: number): StageDefinition {
   return (
-    FIRE_FINGER_STAGES.find((stage) => stage.id === stageId) ??
+    CAMPAIGN_STAGES.find((stage) => stage.id === stageId) ??
     FIRE_FINGER_STAGES[0]
   );
 }

@@ -6,6 +6,7 @@ import {
 import type {
   CollisionEvent,
   HeatZoneModifier,
+  NearMissEvent,
   Segment2D,
   TouchControllerConfig,
   TrajectorySample,
@@ -15,6 +16,7 @@ import type {
 
 export type CollisionListener = (event: CollisionEvent) => void;
 export type VelocityTickListener = (event: VelocityTickEvent) => void;
+export type NearMissListener = (event: NearMissEvent) => void;
 
 const DEFAULT_CONFIG: Required<TouchControllerConfig> = {
   fingerRadius: 6,
@@ -23,6 +25,9 @@ const DEFAULT_CONFIG: Required<TouchControllerConfig> = {
   heatCoolRate: 0.55,
   maxHistory: 256,
   overheatRecoverThreshold: 0.35,
+  nearMissDistance: 24,
+  nearMissHeatRefund: 0.06,
+  nearMissCooldownMs: 250,
 };
 
 /**
@@ -34,16 +39,20 @@ export class FingerTrajectoryTracker {
   private readonly config: Required<TouchControllerConfig>;
   private readonly collisionListeners = new Set<CollisionListener>();
   private readonly velocityListeners = new Set<VelocityTickListener>();
+  private readonly nearMissListeners = new Set<NearMissListener>();
 
   private active = false;
   private lastPos: Vec2 | null = null;
   private lastTimestampMs: number | null = null;
   private heat = 0;
+  private peakHeat = 0;
   private isOverheated = false;
   private currentSpeed = 0;
   private history: TrajectorySample[] = [];
   private scrapeCount = 0;
   private overheatTripCount = 0;
+  private nearMissCount = 0;
+  private lastNearMissBySegment = new Map<string, number>();
   private overlappingSegmentIds = new Set<string>();
 
   constructor(config: TouchControllerConfig = {}) {
@@ -61,6 +70,13 @@ export class FingerTrajectoryTracker {
     this.velocityListeners.add(listener);
     return () => {
       this.velocityListeners.delete(listener);
+    };
+  }
+
+  onNearMiss(listener: NearMissListener): () => void {
+    this.nearMissListeners.add(listener);
+    return () => {
+      this.nearMissListeners.delete(listener);
     };
   }
 
@@ -120,6 +136,9 @@ export class FingerTrajectoryTracker {
 
     const prevOverheated = this.isOverheated;
     this.heat = Math.min(1, Math.max(0, this.heat + heatDelta));
+    if (this.heat > this.peakHeat) {
+      this.peakHeat = this.heat;
+    }
 
     let overheatTripped = false;
     if (!prevOverheated && this.heat >= 1) {
@@ -164,6 +183,36 @@ export class FingerTrajectoryTracker {
         crossed: hit.crossed,
       };
       this.collisionListeners.forEach((listener) => listener(collisionEvent!));
+    } else if (speedPxPerSec > 40 && this.config.nearMissDistance > 0) {
+      // Near-miss cooling: grazing cleanly past a wall/laser/oscillator refunds heat
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        const eff = this.config.fingerRadius + Math.max(0, (seg.thickness ?? 2) * 0.5);
+        const distInfo = pointToSegmentDistance(to, seg);
+        const clearance = distInfo.distance - eff;
+        if (clearance > 0 && clearance <= this.config.nearMissDistance) {
+          const prevNearMissMs = this.lastNearMissBySegment.get(seg.id) ?? -Infinity;
+          if (timestampMs - prevNearMissMs >= this.config.nearMissCooldownMs) {
+            this.lastNearMissBySegment.set(seg.id, timestampMs);
+            this.nearMissCount += 1;
+            const prevHeat = this.heat;
+            this.heat = Math.max(0, this.heat - this.config.nearMissHeatRefund);
+            if (this.isOverheated && this.heat <= this.config.overheatRecoverThreshold) {
+              this.isOverheated = false;
+            }
+            const nearEvent: NearMissEvent = {
+              segment: seg,
+              point: distInfo.closest,
+              clearance,
+              heatRefunded: prevHeat - this.heat,
+              timestampMs,
+              kind: seg.kind ?? 'wall',
+            };
+            this.nearMissListeners.forEach((listener) => listener(nearEvent));
+            break;
+          }
+        }
+      }
     }
     this.overlappingSegmentIds = nextOverlap;
 
@@ -324,16 +373,27 @@ export class FingerTrajectoryTracker {
     this.lastPos = null;
     this.lastTimestampMs = null;
     this.heat = 0;
+    this.peakHeat = 0;
     this.isOverheated = false;
     this.currentSpeed = 0;
     this.history = [];
     this.scrapeCount = 0;
     this.overheatTripCount = 0;
+    this.nearMissCount = 0;
+    this.lastNearMissBySegment.clear();
     this.overlappingSegmentIds.clear();
   }
 
   getHeat(): number {
     return this.heat;
+  }
+
+  getPeakHeat(): number {
+    return this.peakHeat;
+  }
+
+  getNearMissCount(): number {
+    return this.nearMissCount;
   }
 
   getSpeed(): number {
