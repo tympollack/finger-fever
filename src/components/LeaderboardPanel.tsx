@@ -7,6 +7,7 @@ export interface LeaderboardPanelProps {
   loading: boolean;
   error: string | null;
   selectedRivalUserId: string | null;
+  hasLocalPb?: boolean;
   onSelectRival: (entry: LeaderboardEntry | null) => void;
   onRefresh: () => void;
   onClose: () => void;
@@ -22,6 +23,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
   loading,
   error,
   selectedRivalUserId,
+  hasLocalPb = false,
   onSelectRival,
   onRefresh,
   onClose,
@@ -74,7 +76,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                 data-testid="clear-rival-ghost"
                 className="font-bold uppercase text-violet-300 hover:text-white"
               >
-                Use Local PB
+                {hasLocalPb ? 'Use Local PB' : 'Use Default Ghost'}
               </button>
             </div>
           )}

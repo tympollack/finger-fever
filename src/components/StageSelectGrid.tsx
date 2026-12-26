@@ -30,8 +30,8 @@ export const StageSelectGrid: React.FC<StageSelectGridProps> = ({
   onSelectDaily,
   onClose,
 }) => {
-  const dailyPb = GhostStorage.loadBest(dailyStage.id);
   const dailyKey = dailyStage.stageKey ?? `daily:${dailyStage.seed ?? ''}`;
+  const dailyPb = GhostStorage.loadBest(dailyStage.id, dailyKey);
   const isDailyActive = activeStageKey === dailyKey;
 
   return (

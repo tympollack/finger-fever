@@ -101,7 +101,7 @@ export function segmentSegmentIntersection(
 /**
  * Minimum distance between two 2D line segments `(p0 -> p1)` and `(q0 -> q1)`.
  */
-function segmentToSegmentClosest(
+export function segmentToSegmentClosest(
   p0: Vec2,
   p1: Vec2,
   q0: Vec2,

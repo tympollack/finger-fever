@@ -128,17 +128,24 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 }) => {
   const [stageId, setStageId] = useState<number>(() => {
     const requested = initialStageId ?? sharedRun?.stageId;
+    if (requested === DAILY_STAGE_ID && sharedRun?.date) {
+      return DAILY_STAGE_ID;
+    }
     return requested !== undefined && CAMPAIGN_STAGES.some((s) => s.id === requested)
       ? requested
       : 1;
   });
+  const [dailyDateKey, setDailyDateKey] = useState<string>(
+    () => sharedRun?.date ?? getTodayChallengeDateKey()
+  );
   const [activeSharedRun, setActiveSharedRun] = useState<SharedRunResult | null>(sharedRun);
-  const dailyStage = useMemo(() => generateDailyStage(getTodayChallengeDateKey()), []);
+  const dailyStage = useMemo(() => generateDailyStage(dailyDateKey), [dailyDateKey]);
   const stage = useMemo(
     () => (stageId === DAILY_STAGE_ID ? dailyStage : getStageById(stageId)),
     [stageId, dailyStage]
   );
   const activeStageKey = useMemo(() => getStageKey(stage), [stage]);
+  const activeGhostStorageKey = stage.isDaily ? activeStageKey : undefined;
 
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -169,6 +176,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     userId: string;
     ghostPayload: GhostRunPayload;
   } | null>(null);
+  const [preferLocalPb, setPreferLocalPb] = useState(false);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const particleRef = useRef<ParticleEmitterHandle>(null);
@@ -285,15 +293,23 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     controllerRef.current?.setStage(stage.id);
   }, [stage.id]);
 
+  const savedLocalPb = useMemo(
+    () => GhostStorage.loadBest(stage.id, activeGhostStorageKey),
+    [stage.id, activeGhostStorageKey, ghostRevision]
+  );
+
   const ghostRenderer = useMemo(() => {
     if (selectedRival) {
       return new GhostPlaybackRenderer(selectedRival.ghostPayload);
     }
-    const saved = GhostStorage.loadBest(stage.id);
+    if (preferLocalPb && savedLocalPb) {
+      return new GhostPlaybackRenderer(savedLocalPb);
+    }
     const baseline = buildBaselineGhostFromStage(stage);
-    const chosen = saved && saved.totalTimeMs < baseline.totalTimeMs ? saved : baseline;
+    const chosen =
+      savedLocalPb && savedLocalPb.totalTimeMs < baseline.totalTimeMs ? savedLocalPb : baseline;
     return new GhostPlaybackRenderer(chosen);
-  }, [stage, ghostRevision, selectedRival]);
+  }, [stage, savedLocalPb, preferLocalPb, selectedRival]);
 
   const loadLeaderboard = useCallback(async () => {
     setLeaderboardLoading(true);
@@ -410,7 +426,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
   useEffect(() => {
     setActiveSharedRun(sharedRun);
-    if (sharedRun && CAMPAIGN_STAGES.some((s) => s.id === sharedRun.stageId)) {
+    if (sharedRun?.stageId === DAILY_STAGE_ID && sharedRun.date) {
+      setDailyDateKey(sharedRun.date);
+      setStageId(DAILY_STAGE_ID);
+    } else if (sharedRun && CAMPAIGN_STAGES.some((s) => s.id === sharedRun.stageId)) {
       setStageId(sharedRun.stageId);
     }
   }, [sharedRun]);
@@ -421,14 +440,17 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       return;
     }
 
-    const directUrl = buildStageShareUrl(summary.stageId, summary.clearTimeMs);
+    const shareDate = stage.isDaily ? stage.seed : undefined;
+    const directUrl = buildStageShareUrl(summary.stageId, summary.clearTimeMs, undefined, shareDate);
     setShareUrl(directUrl);
     let cancelled = false;
-    void createShareableRunLink(summary.stageId, summary.clearTimeMs).then((resolved) => {
-      if (!cancelled) {
-        setShareUrl(resolved);
+    void createShareableRunLink(summary.stageId, summary.clearTimeMs, undefined, shareDate).then(
+      (resolved) => {
+        if (!cancelled) {
+          setShareUrl(resolved);
+        }
       }
-    });
+    );
     return () => {
       cancelled = true;
     };
@@ -484,14 +506,23 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       dismissSharedRun();
     }
     setSelectedRival(null);
+    setPreferLocalPb(false);
     setShowStageSelect(false);
     setStageId(nextId);
     resetRun();
   };
 
+  const selectDailyStage = () => {
+    const todayKey = getTodayChallengeDateKey();
+    setDailyDateKey(todayKey);
+    selectStage(DAILY_STAGE_ID);
+  };
+
   const handleShareClick = () => {
     if (!summary) return;
-    const urlToCopy = shareUrl ?? buildStageShareUrl(summary.stageId, summary.clearTimeMs);
+    const shareDate = stage.isDaily ? stage.seed : undefined;
+    const urlToCopy =
+      shareUrl ?? buildStageShareUrl(summary.stageId, summary.clearTimeMs, undefined, shareDate);
     setShareUrl(urlToCopy);
 
     if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
@@ -603,7 +634,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       }
 
       const payload = recorderRef.current.finish(pt.x, pt.y, now);
-      const savedNewPb = GhostStorage.saveBest(payload);
+      const savedNewPb = GhostStorage.saveBest(payload, activeGhostStorageKey);
       trackerRef.current.endTouch(now);
       activePointerIdRef.current = null;
       setIsRunning(false);
@@ -706,7 +737,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           ))}
           <button
             type="button"
-            onClick={() => setShowStageSelect(true)}
+            onClick={() => {
+              setDailyDateKey(getTodayChallengeDateKey());
+              setShowStageSelect(true);
+            }}
             data-testid="open-stage-select"
             className="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-slate-800 text-cyan-300 hover:bg-slate-700"
           >
@@ -714,7 +748,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => selectStage(DAILY_STAGE_ID)}
+            onClick={selectDailyStage}
             data-testid="daily-stage-btn"
             className={`px-2.5 py-1 rounded-md text-xs font-bold uppercase transition-colors ${
               stage.isDaily
@@ -800,9 +834,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       {/* Stage Banner & Arena */}
       <div className="relative flex-1 min-h-0 w-full flex items-center justify-center p-2 overflow-hidden">
         <div
-          className={`relative rounded-2xl border border-slate-800 bg-slate-900/60 shadow-2xl overflow-hidden ${
-            isShaking ? 'animate-ff-shake' : ''
-          }`}
+          className="relative rounded-2xl border border-slate-800 bg-slate-900/60 shadow-2xl overflow-hidden"
           style={{
             width: 'min(100%, 680px, calc(100dvh - 120px))',
             aspectRatio: '1 / 1',
@@ -832,6 +864,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
             onPointerCancel={handlePointerUp}
             data-testid="fire-finger-svg"
           >
+            <g
+              data-testid="arena-visual-group"
+              className={isShaking ? 'animate-ff-shake' : undefined}
+            >
             {/* Overheat Corridors */}
             {stage.overheatCorridors.map((zone) => (
               <rect
@@ -1045,9 +1081,12 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                 strokeWidth={3}
               />
             )}
+            </g>
           </svg>
 
-          <ParticleEmitter ref={particleRef} />
+          <div className={`absolute inset-0 pointer-events-none ${isShaking ? 'animate-ff-shake' : ''}`}>
+            <ParticleEmitter ref={particleRef} />
+          </div>
 
           {/* Read-only Shared Run Result Overlay */}
           {activeSharedRun && !summary && (
@@ -1057,7 +1096,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
             >
               <div className="bg-slate-900 border border-indigo-500/50 rounded-xl p-5 text-center max-w-xs w-full shadow-2xl">
                 <div className="text-indigo-300 text-xs font-black uppercase tracking-widest mb-1">
-                  Shared Run · Stage {activeSharedRun.stageId}
+                  {activeSharedRun.stageId === DAILY_STAGE_ID && activeSharedRun.date
+                    ? `Shared Run · Daily ${activeSharedRun.date}`
+                    : `Shared Run · Stage ${activeSharedRun.stageId}`}
                 </div>
                 <div
                   className="text-3xl font-black font-mono text-white mb-2"
@@ -1075,7 +1116,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                     data-testid="shared-run-play-button"
                     className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold uppercase"
                   >
-                    Play Stage {activeSharedRun.stageId}
+                    {activeSharedRun.stageId === DAILY_STAGE_ID && activeSharedRun.date
+                      ? 'Play Daily Maze'
+                      : `Play Stage ${activeSharedRun.stageId}`}
                   </button>
                 </div>
               </div>
@@ -1184,7 +1227,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           dailyStage={dailyStage}
           activeStageKey={activeStageKey}
           onSelectStage={selectStage}
-          onSelectDaily={() => selectStage(DAILY_STAGE_ID)}
+          onSelectDaily={selectDailyStage}
           onClose={() => setShowStageSelect(false)}
         />
       )}
@@ -1196,14 +1239,17 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           loading={leaderboardLoading}
           error={leaderboardError}
           selectedRivalUserId={selectedRival?.userId ?? null}
+          hasLocalPb={Boolean(savedLocalPb)}
           onSelectRival={(entry) => {
             if (!entry || !entry.ghostPayload) {
               setSelectedRival(null);
+              setPreferLocalPb(Boolean(savedLocalPb));
             } else {
               setSelectedRival({
                 userId: entry.userId,
                 ghostPayload: entry.ghostPayload,
               });
+              setPreferLocalPb(false);
             }
             setShowLeaderboard(false);
             resetRun();

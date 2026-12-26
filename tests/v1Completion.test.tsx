@@ -14,7 +14,9 @@ import {
   mockLeaderboardAdapter,
   submitStageRunToBackend,
 } from '../src/leaderboard';
-import { encodeCompactJson } from '../src/ghost';
+import { encodeCompactJson, GhostStorage } from '../src/ghost';
+import { buildStageShareUrl, parseSharedRunFromSearch } from '../src/links/shareLinks';
+import { App } from '../src/App';
 import { FireFingerStage } from '../src/components/FireFingerStage';
 import type { SupabaseUnlockClient } from '@digitalcanopy/achievements';
 
@@ -265,6 +267,177 @@ describe('Finger Fever v1 Completion Suite', () => {
     fireEvent.click(screen.getByTestId('open-leaderboard'));
     await waitFor(() => {
       expect(screen.getByTestId('leaderboard-empty')).toBeInTheDocument();
+    });
+  });
+
+  it('detects swept near-miss grazes when both endpoints lie outside graze range', () => {
+    const tracker = new FingerTrajectoryTracker({
+      fingerRadius: 6,
+      safeVelocityPxPerSec: 200,
+      heatGainRate: 1.5,
+      heatCoolRate: 0.05,
+      nearMissDistance: 24,
+      nearMissHeatRefund: 0.08,
+      nearMissCooldownMs: 250,
+    });
+    const tipWall = [
+      { id: 'tip', x1: 100, y1: 500, x2: 500, y2: 500, thickness: 4, kind: 'wall' as const },
+    ];
+    // Pre-heat far away
+    tracker.beginTouch(100, 300, 0);
+    tracker.moveTouch(400, 300, 100, tipWall);
+    // Start 40 units past wall tip & 35 units below (distance to tip > 50 > eff+24=32)
+    tracker.moveTouch(524, 540, 200, tipWall);
+    expect(tracker.getNearMissCount()).toBe(0);
+    // Sweep vertically to 40 units above wall tip while staying at x=524 (mid-pass clearance = 24 - 8 = 16 <= 24)
+    const hit = tracker.moveTouch(524, 460, 320, tipWall);
+    expect(hit).toBeNull();
+    expect(tracker.getNearMissCount()).toBe(1);
+  });
+
+  it('isolates daily GhostStorage records by date-qualified key', () => {
+    const monday = {
+      stageId: 9001,
+      version: 1 as const,
+      sampleRateHz: 25,
+      totalTimeMs: 10_000,
+      checkpoints: [],
+      samples: [{ x: 130, y: 800, tMs: 0 }],
+    };
+    const tuesday = {
+      ...monday,
+      totalTimeMs: 13_000,
+    };
+
+    expect(GhostStorage.saveBest(monday, 'daily:2026-12-21')).toBe(true);
+    expect(GhostStorage.saveBest(tuesday, 'daily:2026-12-22')).toBe(true);
+    expect(GhostStorage.loadBest(9001, 'daily:2026-12-21')?.totalTimeMs).toBe(10_000);
+    expect(GhostStorage.loadBest(9001, 'daily:2026-12-22')?.totalTimeMs).toBe(13_000);
+  });
+
+  it('parses and opens shared Daily Maze links with date parameter', () => {
+    const url = buildStageShareUrl(9001, 12345, 'https://fingerfever.sunshade.icu', '2026-12-26');
+    expect(url).toContain('stage=9001');
+    expect(url).toContain('date=2026-12-26');
+    expect(url).toContain('time=12345');
+
+    expect(parseSharedRunFromSearch('?stage=9001&time=12345')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=9001&date=2026-02-31&time=12345')).toBeNull();
+    expect(parseSharedRunFromSearch('?stage=9001&date=2026-12-26&time=12345')).toEqual({
+      stageId: 9001,
+      clearTimeMs: 12345,
+      date: '2026-12-26',
+    });
+
+    window.history.replaceState({}, '', '/?stage=9001&date=2026-12-26&time=12345');
+    render(<App />);
+    expect(screen.getByTestId('shared-run-banner')).toHaveTextContent('Shared Run · Daily 2026-12-26');
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('resolves the latest UTC date when clicking Daily across midnight', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-26T23:59:50.000Z'));
+      render(<FireFingerStage supabaseClient={null} />);
+
+      vi.setSystemTime(new Date('2026-12-27T00:00:10.000Z'));
+      fireEvent.click(screen.getByTestId('daily-stage-btn'));
+      expect(screen.getByText('Daily Maze · 2026-12-27')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the pointer-input SVG stationary while shaking the visual artwork group', () => {
+    render(<FireFingerStage supabaseClient={null} />);
+    const svg = screen.getByTestId('fire-finger-svg') as unknown as SVGSVGElement;
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 1000,
+      width: 1000,
+      height: 1000,
+      toJSON: () => {},
+    });
+
+    // Trigger a wall collision on Stage 1 bottom wall
+    fireEvent.pointerDown(svg, { pointerId: 1, clientX: 120, clientY: 820 });
+    fireEvent.pointerMove(svg, { pointerId: 1, clientX: 120, clientY: 960 });
+
+    expect(svg.className.baseVal).not.toContain('animate-ff-shake');
+    expect(screen.getByTestId('arena-visual-group').getAttribute('class')).toContain('animate-ff-shake');
+  });
+
+  it('shows Use Local PB only when a local PB exists and races it over baseline', async () => {
+    // Seed a local PB slower than Stage 1 baseline (~10.8s)
+    GhostStorage.saveBest({
+      stageId: 1,
+      version: 1,
+      sampleRateHz: 25,
+      totalTimeMs: 15_000,
+      checkpoints: [],
+      samples: [
+        { x: 120, y: 820, tMs: 0 },
+        { x: 860, y: 180, tMs: 15_000 },
+      ],
+    });
+    const rivalClient = {
+      schema: () => ({
+        rpc: vi.fn().mockResolvedValue({
+          data: [
+            {
+              rank: 1,
+              user_id: 'rival-user-1',
+              stage_key: 'stage_1',
+              best_time_ms: 9000,
+              peak_heat: 0.4,
+              near_miss_count: 1,
+              ghost_frames: encodeCompactJson({
+                stageId: 1,
+                version: 1,
+                sampleRateHz: 25,
+                totalTimeMs: 9000,
+                checkpoints: [],
+                samples: [
+                  { x: 120, y: 820, tMs: 0 },
+                  { x: 860, y: 180, tMs: 9000 },
+                ],
+              }),
+              updated_at: '2026-12-26T00:00:00.000Z',
+              is_self: false,
+            },
+          ],
+          error: null,
+        }),
+      }),
+    } as unknown as SupabaseUnlockClient;
+
+    render(<FireFingerStage supabaseClient={rivalClient} />);
+    fireEvent.click(screen.getByTestId('open-leaderboard'));
+    await waitFor(() => {
+      expect(screen.getByTestId('race-ghost-btn-1')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('race-ghost-btn-1'));
+    fireEvent.click(screen.getByTestId('open-leaderboard'));
+    await waitFor(() => {
+      expect(screen.getByTestId('clear-rival-ghost')).toHaveTextContent('Use Local PB');
+    });
+    fireEvent.click(screen.getByTestId('clear-rival-ghost'));
+
+    // Verify clearing without local PB on Stage 2 renders "Use Default Ghost"
+    fireEvent.click(screen.getByTestId('stage-btn-2'));
+    fireEvent.click(screen.getByTestId('open-leaderboard'));
+    await waitFor(() => {
+      expect(screen.getByTestId('race-ghost-btn-1')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('race-ghost-btn-1'));
+    fireEvent.click(screen.getByTestId('open-leaderboard'));
+    await waitFor(() => {
+      expect(screen.getByTestId('clear-rival-ghost')).toHaveTextContent('Use Default Ghost');
     });
   });
 });

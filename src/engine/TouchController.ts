@@ -1,6 +1,7 @@
 import {
   findEarliestCollision,
   pointToSegmentDistance,
+  segmentToSegmentClosest,
   sweptCircleVsSegment,
 } from './ccd';
 import type {
@@ -184,12 +185,18 @@ export class FingerTrajectoryTracker {
       };
       this.collisionListeners.forEach((listener) => listener(collisionEvent!));
     } else if (speedPxPerSec > 40 && this.config.nearMissDistance > 0) {
-      // Near-miss cooling: grazing cleanly past a wall/laser/oscillator refunds heat
+      // Near-miss cooling: measure minimum swept clearance along from -> to
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         const eff = this.config.fingerRadius + Math.max(0, (seg.thickness ?? 2) * 0.5);
-        const distInfo = pointToSegmentDistance(to, seg);
-        const clearance = distInfo.distance - eff;
+        const closest = segmentToSegmentClosest(
+          from,
+          to,
+          { x: seg.x1, y: seg.y1 },
+          { x: seg.x2, y: seg.y2 },
+          seg
+        );
+        const clearance = closest.distance - eff;
         if (clearance > 0 && clearance <= this.config.nearMissDistance) {
           const prevNearMissMs = this.lastNearMissBySegment.get(seg.id) ?? -Infinity;
           if (timestampMs - prevNearMissMs >= this.config.nearMissCooldownMs) {
@@ -202,7 +209,7 @@ export class FingerTrajectoryTracker {
             }
             const nearEvent: NearMissEvent = {
               segment: seg,
-              point: distInfo.closest,
+              point: closest.point,
               clearance,
               heatRefunded: prevHeat - this.heat,
               timestampMs,
