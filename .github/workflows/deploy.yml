@@ -55,8 +55,24 @@ jobs:
       - name: Build Static Assets
         run: npm run build
 
-      - name: Verify Cloudflare Pages SPA Rewrite Artifact
-        run: test -f dist/_redirects && grep -q '/index.html' dist/_redirects
+      - name: Verify Cloudflare Pages Artifacts (_headers, /api/health, /version.json)
+        run: |
+          if [ -f dist/_redirects ] && grep -Eq '^[[:space:]]*/\*[[:space:]]+/index\.html[[:space:]]+200' dist/_redirects; then
+            echo "::error::dist/_redirects must not contain a catch-all /* /index.html 200 rule that shadows /api/health and /version.json."
+            exit 1
+          fi
+          test -f dist/_headers && grep -q 'Content-Security-Policy' dist/_headers
+          grep -q '/api/health' dist/_headers && grep -q 'application/json' dist/_headers
+          node -e '
+            const fs = require("node:fs");
+            for (const file of ["dist/api/health", "dist/version.json"]) {
+              const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (parsed.appId !== "finger-fever") {
+                throw new Error(`${file} expected appId=finger-fever, got ${parsed.appId}`);
+              }
+            }
+            console.log("Verified valid JSON health and version artifacts");
+          '
 
       - name: Check Cloudflare Secret Configuration
         if: github.event_name != 'pull_request' && (env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == '')
@@ -71,6 +87,35 @@ jobs:
           accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist --project-name=finger-fever --branch=staging
 
+      - name: Smoke Test Staging Health & Version JSON Endpoints
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        run: |
+          node -e '
+            const baseUrl = "https://staging.finger-fever.pages.dev";
+            const check = async (path) => {
+              const res = await fetch(`${baseUrl}${path}`);
+              const ct = res.headers.get("content-type") || "";
+              const body = await res.text();
+              if (!res.ok) throw new Error(`${path} returned ${res.status}`);
+              if (!ct.includes("application/json")) throw new Error(`${path} content-type=${ct}`);
+              const parsed = JSON.parse(body);
+              if (parsed.appId !== "finger-fever") throw new Error(`${path} appId=${parsed.appId}`);
+              console.log(`OK ${path}: ${res.status} ${ct}`);
+            };
+            (async () => {
+              for (let attempt = 1; attempt <= 5; attempt++) {
+                try {
+                  await check("/api/health");
+                  await check("/version.json");
+                  return;
+                } catch (err) {
+                  if (attempt === 5) throw err;
+                  await new Promise((r) => setTimeout(r, 3000));
+                }
+              }
+            })();
+          '
+
       - name: Deploy Production to Cloudflare Pages (main -> fingerfever.sunshade.icu)
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
         uses: cloudflare/wrangler-action@v3
@@ -78,3 +123,32 @@ jobs:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist --project-name=finger-fever --branch=main
+
+      - name: Smoke Test Production Health & Version JSON Endpoints
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        run: |
+          node -e '
+            const baseUrl = "https://finger-fever.pages.dev";
+            const check = async (path) => {
+              const res = await fetch(`${baseUrl}${path}`);
+              const ct = res.headers.get("content-type") || "";
+              const body = await res.text();
+              if (!res.ok) throw new Error(`${path} returned ${res.status}`);
+              if (!ct.includes("application/json")) throw new Error(`${path} content-type=${ct}`);
+              const parsed = JSON.parse(body);
+              if (parsed.appId !== "finger-fever") throw new Error(`${path} appId=${parsed.appId}`);
+              console.log(`OK ${path}: ${res.status} ${ct}`);
+            };
+            (async () => {
+              for (let attempt = 1; attempt <= 5; attempt++) {
+                try {
+                  await check("/api/health");
+                  await check("/version.json");
+                  return;
+                } catch (err) {
+                  if (attempt === 5) throw err;
+                  await new Promise((r) => setTimeout(r, 3000));
+                }
+              }
+            })();
+          '

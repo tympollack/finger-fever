@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && npm run health:emit && npm run security:postbuild",
+    "health:emit": "node node_modules/@digitalcanopy/health/dist/cli.js --app-id finger-fever --display-name \"Finger Fever\" --out dist/api/health --out dist/version.json",
+    "security:postbuild": "node scripts/security-postbuild.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -14,7 +16,14 @@
   },
   "dependencies": {
     "@digitalcanopy/achievements": "^0.2.0",
+    "@digitalcanopy/analytics": "^0.3.0",
     "@digitalcanopy/assets": "^1.1.0",
+    "@digitalcanopy/audio": "^1.0.0",
+    "@digitalcanopy/health": "^0.2.1",
+    "@digitalcanopy/links": "^1.0.1",
+    "@digitalcanopy/security": "^0.2.0",
+    "@digitalcanopy/supabase": "^0.3.0",
+    "@digitalcanopy/ui": "^0.7.1",
     "clsx": "^2.1.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
