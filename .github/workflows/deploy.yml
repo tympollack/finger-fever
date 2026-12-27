@@ -1,0 +1,187 @@
+name: Verify & Deploy Finger Fever (Cloudflare Pages)
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  pull_request:
+    branches:
+      - main
+      - staging
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target deployment environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+
+jobs:
+  verify:
+    name: Verify Build & Security Artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+      DEPLOYMENT_ENV: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && 'staging' || 'production' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript Compiler Verification
+        run: npx tsc --noEmit
+
+      - name: Run Test Suite
+        run: npm test
+
+      - name: Build Static Assets
+        run: npm run build
+
+      - name: Verify Cloudflare Pages Artifacts (_headers, /api/health, /version.json)
+        run: |
+          if [ -f dist/_redirects ] && grep -Eq '^[[:space:]]*/\*[[:space:]]+/index\.html[[:space:]]+200' dist/_redirects; then
+            echo "::error::dist/_redirects must not contain a catch-all /* /index.html 200 rule that shadows /api/health and /version.json."
+            exit 1
+          fi
+          test -f dist/_headers && grep -q 'Content-Security-Policy' dist/_headers
+          if grep -q 'unsafe-eval' dist/_headers; then
+            echo "::error::dist/_headers must not allow unsafe-eval in staging or production builds."
+            exit 1
+          fi
+          if [ "$DEPLOYMENT_ENV" = "production" ] && ! grep -q 'Strict-Transport-Security' dist/_headers; then
+            echo "::error::Production dist/_headers must include Strict-Transport-Security (HSTS)."
+            exit 1
+          fi
+          grep -q '/api/health' dist/_headers && grep -q 'application/json' dist/_headers
+          node -e '
+            const fs = require("node:fs");
+            for (const file of ["dist/api/health", "dist/version.json"]) {
+              const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (parsed.appId !== "finger-fever") {
+                throw new Error(`${file} expected appId=finger-fever, got ${parsed.appId}`);
+              }
+            }
+            console.log("Verified valid JSON health and version artifacts");
+          '
+
+      - name: Upload Build Artifact for Deployment
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: finger-fever-dist
+          path: dist
+          retention-days: 1
+
+  deploy:
+    name: Deploy Cloudflare Pages
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+    steps:
+      - name: Download Verified Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: finger-fever-dist
+          path: dist
+
+      - name: Check Cloudflare Secret Configuration
+        if: env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == ''
+        run: |
+          echo "::warning title=Missing Cloudflare Credentials::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not configured in repository secrets. Verification passed, but automated Cloudflare Pages deployment is skipped. Add both secrets under GitHub Settings -> Secrets -> Actions to enable CI/CD deployment."
+
+      - name: Deploy Staging to Cloudflare Pages (staging -> fingerfever-stag.sunshade.icu)
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=finger-fever --branch=staging
+
+      - name: Smoke Test Staging Health & Version JSON Endpoints
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        run: |
+          node -e '
+            const baseUrl = "https://staging.finger-fever.pages.dev";
+            const check = async (path) => {
+              const res = await fetch(`${baseUrl}${path}`);
+              const ct = res.headers.get("content-type") || "";
+              const body = await res.text();
+              if (!res.ok) throw new Error(`${path} returned ${res.status}`);
+              if (!ct.includes("application/json")) throw new Error(`${path} content-type=${ct}`);
+              const parsed = JSON.parse(body);
+              if (parsed.appId !== "finger-fever") throw new Error(`${path} appId=${parsed.appId}`);
+              console.log(`OK ${path}: ${res.status} ${ct}`);
+            };
+            (async () => {
+              for (let attempt = 1; attempt <= 5; attempt++) {
+                try {
+                  await check("/api/health");
+                  await check("/version.json");
+                  return;
+                } catch (err) {
+                  if (attempt === 5) throw err;
+                  await new Promise((r) => setTimeout(r, 3000));
+                }
+              }
+            })();
+          '
+
+      - name: Deploy Production to Cloudflare Pages (main -> fingerfever.sunshade.icu)
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=finger-fever --branch=main
+
+      - name: Smoke Test Production Health & Version JSON Endpoints
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        run: |
+          node -e '
+            const baseUrl = "https://finger-fever.pages.dev";
+            const check = async (path) => {
+              const res = await fetch(`${baseUrl}${path}`);
+              const ct = res.headers.get("content-type") || "";
+              const body = await res.text();
+              if (!res.ok) throw new Error(`${path} returned ${res.status}`);
+              if (!ct.includes("application/json")) throw new Error(`${path} content-type=${ct}`);
+              const parsed = JSON.parse(body);
+              if (parsed.appId !== "finger-fever") throw new Error(`${path} appId=${parsed.appId}`);
+              console.log(`OK ${path}: ${res.status} ${ct}`);
+            };
+            (async () => {
+              for (let attempt = 1; attempt <= 5; attempt++) {
+                try {
+                  await check("/api/health");
+                  await check("/version.json");
+                  return;
+                } catch (err) {
+                  if (attempt === 5) throw err;
+                  await new Promise((r) => setTimeout(r, 3000));
+                }
+              }
+            })();
+          '
