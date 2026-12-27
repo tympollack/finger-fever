@@ -53,6 +53,15 @@ export interface CollisionEvent {
   crossed: boolean;
 }
 
+export interface NearMissEvent {
+  segment: Segment2D;
+  point: Vec2;
+  clearance: number;
+  heatRefunded: number;
+  timestampMs: number;
+  kind: 'wall' | 'laser' | 'oscillator';
+}
+
 export interface VelocityTickEvent {
   position: Vec2;
   vx: number;
@@ -88,4 +97,10 @@ export interface TouchControllerConfig {
   maxHistory?: number;
   /** Optional cooldown level below which `isOverheated` clears (default 0.35). */
   overheatRecoverThreshold?: number;
+  /** Distance outside effective collision radius that qualifies as a near-miss (default 24). */
+  nearMissDistance?: number;
+  /** Heat refunded on each qualified near-miss event (default 0.06). */
+  nearMissHeatRefund?: number;
+  /** Minimum cooldown between near-miss triggers on the same segment (default 250ms). */
+  nearMissCooldownMs?: number;
 }

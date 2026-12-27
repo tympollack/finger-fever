@@ -177,34 +177,39 @@ function getSafeLocalStorage(): Storage | null {
   return null;
 }
 
+function resolveGhostKey(stageId: number, storageKey?: string): string {
+  return storageKey ? `${GHOST_STORAGE_PREFIX}${storageKey}` : `${GHOST_STORAGE_PREFIX}stage_${stageId}`;
+}
+
 /**
- * LocalStorage helper persisting personal-best ghost payloads per stage.
+ * LocalStorage helper persisting personal-best ghost payloads per stage
+ * (or per date-qualified key such as `daily:2026-12-26`).
  */
 export const GhostStorage = {
-  saveBest(payload: GhostRunPayload): boolean {
+  saveBest(payload: GhostRunPayload, storageKey?: string): boolean {
     const storage = getSafeLocalStorage();
     if (storage === null) {
       return false;
     }
-    const existing = GhostStorage.loadBest(payload.stageId);
+    const existing = GhostStorage.loadBest(payload.stageId, storageKey);
     if (existing !== null && existing.totalTimeMs <= payload.totalTimeMs) {
       return false;
     }
     const compact = encodeCompactJson(payload);
     try {
-      storage.setItem(`${GHOST_STORAGE_PREFIX}${payload.stageId}`, JSON.stringify(compact));
+      storage.setItem(resolveGhostKey(payload.stageId, storageKey), JSON.stringify(compact));
       return true;
     } catch {
       return false;
     }
   },
 
-  loadBest(stageId: number): GhostRunPayload | null {
+  loadBest(stageId: number, storageKey?: string): GhostRunPayload | null {
     const storage = getSafeLocalStorage();
     if (storage === null) {
       return null;
     }
-    const raw = storage.getItem(`${GHOST_STORAGE_PREFIX}${stageId}`);
+    const raw = storage.getItem(resolveGhostKey(stageId, storageKey));
     if (raw === null) {
       return null;
     }
@@ -219,11 +224,11 @@ export const GhostStorage = {
     }
   },
 
-  clear(stageId: number): void {
+  clear(stageId: number, storageKey?: string): void {
     const storage = getSafeLocalStorage();
     if (storage === null) {
       return;
     }
-    storage.removeItem(`${GHOST_STORAGE_PREFIX}${stageId}`);
+    storage.removeItem(resolveGhostKey(stageId, storageKey));
   },
 };

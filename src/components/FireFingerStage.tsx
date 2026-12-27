@@ -11,44 +11,94 @@ import {
 } from '../achievements/hubProfileSync';
 import { trackFeverEvent } from '../analytics/feverAnalytics';
 import {
+  playNearMissSound,
   playOverheatSound,
   playStageClearSound,
   playUnlockSound,
   playWallHitSound,
   unlockGameAudio,
 } from '../audio/gameAudio';
+import { triggerHaptic } from '../audio/haptics';
 import { FireFingerGameController } from '../controllers/game_controller';
 import { FingerTrajectoryTracker, type CollisionEvent, type Vec2 } from '../engine';
 import {
   GhostPlaybackRenderer,
   GhostStorage,
   RunTelemetryRecorder,
+  type GhostRunPayload,
   type SplitDelta,
 } from '../ghost';
+import {
+  fetchStageLeaderboard,
+  submitStageRunToBackend,
+  type LeaderboardEntry,
+  type SubmitRunResponse,
+} from '../leaderboard';
 import {
   buildStageShareUrl,
   createShareableRunLink,
   type SharedRunResult,
 } from '../links/shareLinks';
 import {
+  CAMPAIGN_STAGES,
+  DAILY_STAGE_ID,
   FIRE_FINGER_STAGES,
   buildBaselineGhostFromStage,
+  generateDailyStage,
   getActiveStageSegments,
   getHeatZoneAt,
   getOscillatorSegment,
   getStageById,
+  getStageKey,
+  getTodayChallengeDateKey,
   isLaserOpen,
   isPointInCircle,
 } from '../stages';
 import { FEVER_THEME_COLORS } from '../theme/tokens';
 import { AchievementToast } from './AchievementToast';
+import { LeaderboardPanel } from './LeaderboardPanel';
 import { ParticleEmitter, ParticleEmitterHandle } from './ParticleEmitter';
+import { StageSelectGrid } from './StageSelectGrid';
+
+interface ThermalTrailPoint extends Vec2 {
+  heat: number;
+}
+
+interface ImpactSpark {
+  id: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  color: string;
+}
+
+function getThermalColor(heat: number, isOverheated: boolean): string {
+  if (isOverheated || heat >= 0.85) return '#f43f5e';
+  if (heat >= 0.6) return '#f97316';
+  if (heat >= 0.35) return '#fbbf24';
+  return '#22d3ee';
+}
+
+function getLaserWarningState(
+  laser: { startTimeMs: number; cycleDurationMs: number; openDurationMs: number; phaseOffsetMs: number },
+  elapsedMs: number
+): 'open' | 'closing' | 'closed' {
+  const shifted = elapsedMs - laser.startTimeMs + laser.phaseOffsetMs;
+  const cyclePos =
+    ((shifted % laser.cycleDurationMs) + laser.cycleDurationMs) % laser.cycleDurationMs;
+  if (cyclePos >= laser.openDurationMs) return 'closed';
+  if (laser.openDurationMs - cyclePos <= 400) return 'closing';
+  return 'open';
+}
 
 export interface FireFingerRunSummary {
   stageId: number;
   clearTimeMs: number;
   scrapeCount: number;
   overheatTrips: number;
+  nearMissCount: number;
+  peakHeat: number;
   ghostDeltaMs: number;
   savedNewPb: boolean;
 }
@@ -78,12 +128,24 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 }) => {
   const [stageId, setStageId] = useState<number>(() => {
     const requested = initialStageId ?? sharedRun?.stageId;
-    return requested !== undefined && FIRE_FINGER_STAGES.some((s) => s.id === requested)
+    if (requested === DAILY_STAGE_ID && sharedRun?.date) {
+      return DAILY_STAGE_ID;
+    }
+    return requested !== undefined && CAMPAIGN_STAGES.some((s) => s.id === requested)
       ? requested
       : 1;
   });
+  const [dailyDateKey, setDailyDateKey] = useState<string>(
+    () => sharedRun?.date ?? getTodayChallengeDateKey()
+  );
   const [activeSharedRun, setActiveSharedRun] = useState<SharedRunResult | null>(sharedRun);
-  const stage = useMemo(() => getStageById(stageId), [stageId]);
+  const dailyStage = useMemo(() => generateDailyStage(dailyDateKey), [dailyDateKey]);
+  const stage = useMemo(
+    () => (stageId === DAILY_STAGE_ID ? dailyStage : getStageById(stageId)),
+    [stageId, dailyStage]
+  );
+  const activeStageKey = useMemo(() => getStageKey(stage), [stage]);
+  const activeGhostStorageKey = stage.isDaily ? activeStageKey : undefined;
 
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -91,15 +153,30 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [speed, setSpeed] = useState(0);
   const [isOverheated, setIsOverheated] = useState(false);
   const [scrapes, setScrapes] = useState(0);
+  const [nearMisses, setNearMisses] = useState(0);
   const [playerPos, setPlayerPos] = useState<Vec2 | null>(null);
-  const [trail, setTrail] = useState<Vec2[]>([]);
+  const [trail, setTrail] = useState<ThermalTrailPoint[]>([]);
+  const [sparks, setSparks] = useState<ImpactSpark[]>([]);
+  const [isShaking, setIsShaking] = useState(false);
   const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
   const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
+  const [submitResult, setSubmitResult] = useState<SubmitRunResponse | null>(null);
   const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [toastQueue, setToastQueue] = useState<AchievementUnlockEvent[]>([]);
   const [runWarning, setRunWarning] = useState<string | null>(null);
   const [ghostRevision, setGhostRevision] = useState<number>(0);
+
+  const [showStageSelect, setShowStageSelect] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [selectedRival, setSelectedRival] = useState<{
+    userId: string;
+    ghostPayload: GhostRunPayload;
+  } | null>(null);
+  const [preferLocalPb, setPreferLocalPb] = useState(false);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const particleRef = useRef<ParticleEmitterHandle>(null);
@@ -113,11 +190,56 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const hitCheckpointsRef = useRef<Set<number>>(new Set());
   const activePointerIdRef = useRef<number | null>(null);
   const wallCrossedRef = useRef<boolean>(false);
+  const sparkSeqRef = useRef<number>(0);
+  const shakeTimerRef = useRef<number | null>(null);
+  const resolvedHubClient = useMemo(
+    () => (supabaseClient !== undefined ? supabaseClient : createDefaultHubClientFromEnv()),
+    [supabaseClient]
+  );
+
+  const triggerShake = useCallback(() => {
+    setIsShaking(false);
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current);
+    }
+    setIsShaking(true);
+    shakeTimerRef.current = window.setTimeout(() => {
+      setIsShaking(false);
+      shakeTimerRef.current = null;
+    }, 240);
+  }, []);
 
   useEffect(() => {
-    const hubClient =
-      supabaseClient !== undefined ? supabaseClient : createDefaultHubClientFromEnv();
-    const sync = hubClient ? createFireFingerSyncAdapter(hubClient) : undefined;
+    return () => {
+      if (shakeTimerRef.current !== null) {
+        window.clearTimeout(shakeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const emitSparks = useCallback((pt: Vec2, color: string) => {
+    const baseId = sparkSeqRef.current;
+    sparkSeqRef.current += 8;
+    const batch: ImpactSpark[] = Array.from({ length: 8 }, (_, idx) => {
+      const angle = (Math.PI * 2 * idx) / 8 + (idx % 2) * 0.18;
+      const dist = 28 + (idx % 3) * 14;
+      return {
+        id: baseId + idx,
+        x: pt.x,
+        y: pt.y,
+        dx: Math.cos(angle) * dist,
+        dy: Math.sin(angle) * dist,
+        color,
+      };
+    });
+    setSparks(batch);
+    window.setTimeout(() => {
+      setSparks((prev) => prev.filter((item) => item.id >= baseId + 8));
+    }, 260);
+  }, []);
+
+  useEffect(() => {
+    const sync = resolvedHubClient ? createFireFingerSyncAdapter(resolvedHubClient) : undefined;
 
     const controller = new FireFingerGameController({
       stageId: stage.id,
@@ -165,24 +287,62 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       controller.dispose();
       controllerRef.current = null;
     };
-  }, [supabaseClient, achievementStorage]);
+  }, [resolvedHubClient, achievementStorage]);
 
   useEffect(() => {
     controllerRef.current?.setStage(stage.id);
   }, [stage.id]);
 
-  const ghostRenderer = useMemo(() => {
-    const saved = GhostStorage.loadBest(stage.id);
-    const baseline = buildBaselineGhostFromStage(stage);
-    const chosen = saved && saved.totalTimeMs < baseline.totalTimeMs ? saved : baseline;
-    return new GhostPlaybackRenderer(chosen);
-  }, [stage, ghostRevision]);
+  const savedLocalPb = useMemo(
+    () => GhostStorage.loadBest(stage.id, activeGhostStorageKey),
+    [stage.id, activeGhostStorageKey, ghostRevision]
+  );
 
-  // Subscribe to decoupled tracker collision and velocity streams
+  const ghostRenderer = useMemo(() => {
+    if (selectedRival) {
+      return new GhostPlaybackRenderer(selectedRival.ghostPayload);
+    }
+    if (preferLocalPb && savedLocalPb) {
+      return new GhostPlaybackRenderer(savedLocalPb);
+    }
+    const baseline = buildBaselineGhostFromStage(stage);
+    const chosen =
+      savedLocalPb && savedLocalPb.totalTimeMs < baseline.totalTimeMs ? savedLocalPb : baseline;
+    return new GhostPlaybackRenderer(chosen);
+  }, [stage, savedLocalPb, preferLocalPb, selectedRival]);
+
+  const loadLeaderboard = useCallback(async () => {
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    try {
+      const entries = await fetchStageLeaderboard(resolvedHubClient, activeStageKey, {
+        isDaily: Boolean(stage.isDaily),
+        challengeDate: stage.seed,
+        limit: 25,
+      });
+      setLeaderboardEntries(entries);
+    } catch (err) {
+      setLeaderboardError(
+        err instanceof Error ? err.message : 'Unable to load leaderboard.'
+      );
+      setLeaderboardEntries([]);
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }, [resolvedHubClient, activeStageKey, stage.isDaily, stage.seed]);
+
+  useEffect(() => {
+    if (showLeaderboard) {
+      void loadLeaderboard();
+    }
+  }, [showLeaderboard, loadLeaderboard]);
+
+  // Subscribe to decoupled tracker collision, near-miss, and velocity streams
   useEffect(() => {
     const tracker = trackerRef.current;
     const unsubCollision = tracker.onCollision((event) => {
       setScrapes(tracker.getScrapeCount());
+      triggerShake();
       controllerRef.current?.recordCollision(event, stage.id);
       if (event.crossed) {
         wallCrossedRef.current = true;
@@ -190,6 +350,11 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       }
       onCollision?.(event, stage.id);
       playWallHitSound(event.kind, tracker.getHeat());
+      triggerHaptic('collision');
+      emitSparks(
+        event.hitPoint,
+        event.kind === 'laser' ? FEVER_THEME_COLORS.error : FEVER_THEME_COLORS.warning
+      );
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
         particleRef.current?.emitShockwave(
@@ -202,12 +367,28 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       }
     });
 
+    const unsubNearMiss = tracker.onNearMiss((event) => {
+      setNearMisses(tracker.getNearMissCount());
+      playNearMissSound(tracker.getHeat());
+      triggerHaptic('near_miss');
+      if (svgRef.current) {
+        const rect = svgRef.current.getBoundingClientRect();
+        particleRef.current?.emitShockwave(
+          (event.point.x / 1000) * rect.width,
+          (event.point.y / 1000) * rect.height,
+          FEVER_THEME_COLORS.telemetry
+        );
+      }
+    });
+
     const unsubVelocity = tracker.onVelocityTick((tick) => {
       setHeat(tick.heat);
       setSpeed(Math.round(tick.speedPxPerSec));
       setIsOverheated(tick.isOverheated);
       if (tick.overheatTripped) {
+        triggerShake();
         playOverheatSound();
+        triggerHaptic('overheat');
         controllerRef.current?.recordOverheat(stage.id, tick.timestampMs);
         onOverheat?.(stage.id, tick.heat);
       }
@@ -215,9 +396,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
     return () => {
       unsubCollision();
+      unsubNearMiss();
       unsubVelocity();
     };
-  }, [stage.id, onCollision, onOverheat]);
+  }, [stage.id, onCollision, onOverheat, emitSparks, triggerShake]);
 
   // Animation clock updating dynamic hazards, stationary collision checks, and ghost playback
   useEffect(() => {
@@ -244,7 +426,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
   useEffect(() => {
     setActiveSharedRun(sharedRun);
-    if (sharedRun && FIRE_FINGER_STAGES.some((s) => s.id === sharedRun.stageId)) {
+    if (sharedRun?.stageId === DAILY_STAGE_ID && sharedRun.date) {
+      setDailyDateKey(sharedRun.date);
+      setStageId(DAILY_STAGE_ID);
+    } else if (sharedRun && CAMPAIGN_STAGES.some((s) => s.id === sharedRun.stageId)) {
       setStageId(sharedRun.stageId);
     }
   }, [sharedRun]);
@@ -255,14 +440,17 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       return;
     }
 
-    const directUrl = buildStageShareUrl(summary.stageId, summary.clearTimeMs);
+    const shareDate = stage.isDaily ? stage.seed : undefined;
+    const directUrl = buildStageShareUrl(summary.stageId, summary.clearTimeMs, undefined, shareDate);
     setShareUrl(directUrl);
     let cancelled = false;
-    void createShareableRunLink(summary.stageId, summary.clearTimeMs).then((resolved) => {
-      if (!cancelled) {
-        setShareUrl(resolved);
+    void createShareableRunLink(summary.stageId, summary.clearTimeMs, undefined, shareDate).then(
+      (resolved) => {
+        if (!cancelled) {
+          setShareUrl(resolved);
+        }
       }
-    });
+    );
     return () => {
       cancelled = true;
     };
@@ -287,26 +475,54 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     setSpeed(0);
     setIsOverheated(false);
     setScrapes(0);
+    setNearMisses(0);
     setPlayerPos(null);
     setTrail([]);
+    setSparks([]);
     setLastSplit(null);
     setSummary(null);
+    setSubmitResult(null);
     setShareStatus('idle');
     setShareUrl(null);
     setRunWarning(null);
   }, []);
 
+  // Zero-latency retry hotkey ("R")
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'r' || e.key === 'R') {
+        const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea') return;
+        resetRun();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resetRun]);
+
   const selectStage = (nextId: number) => {
     if (activeSharedRun) {
       dismissSharedRun();
     }
+    setSelectedRival(null);
+    setPreferLocalPb(false);
+    setShowStageSelect(false);
     setStageId(nextId);
     resetRun();
   };
 
+  const selectDailyStage = () => {
+    const todayKey = getTodayChallengeDateKey();
+    setDailyDateKey(todayKey);
+    selectStage(DAILY_STAGE_ID);
+  };
+
   const handleShareClick = () => {
     if (!summary) return;
-    const urlToCopy = shareUrl ?? buildStageShareUrl(summary.stageId, summary.clearTimeMs);
+    const shareDate = stage.isDaily ? stage.seed : undefined;
+    const urlToCopy =
+      shareUrl ?? buildStageShareUrl(summary.stageId, summary.clearTimeMs, undefined, shareDate);
     setShareUrl(urlToCopy);
 
     if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
@@ -367,7 +583,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     recorderRef.current.start(stage.id, pt.x, pt.y, now);
     trackFeverEvent('stage_started', { stage_id: stage.id });
     setPlayerPos(pt);
-    setTrail([pt]);
+    setTrail([{ x: pt.x, y: pt.y, heat: 0 }]);
     setIsRunning(true);
   };
 
@@ -385,7 +601,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     recorderRef.current.sample(pt.x, pt.y, now);
     prevTickElapsedRef.current = runElapsed;
     setPlayerPos(pt);
-    setTrail((prev) => [...prev.slice(-18), pt]);
+    setTrail((prev) => [
+      ...prev.slice(-20),
+      { x: pt.x, y: pt.y, heat: trackerRef.current.getHeat() },
+    ]);
     setElapsedMs(runElapsed);
 
     // Checkpoint split tracking
@@ -415,7 +634,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       }
 
       const payload = recorderRef.current.finish(pt.x, pt.y, now);
-      const savedNewPb = GhostStorage.saveBest(payload);
+      const savedNewPb = GhostStorage.saveBest(payload, activeGhostStorageKey);
       trackerRef.current.endTouch(now);
       activePointerIdRef.current = null;
       setIsRunning(false);
@@ -427,18 +646,41 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         clearTimeMs: payload.totalTimeMs,
         scrapeCount: trackerRef.current.getScrapeCount(),
         overheatTrips: trackerRef.current.getOverheatTripCount(),
+        nearMissCount: trackerRef.current.getNearMissCount(),
+        peakHeat: trackerRef.current.getPeakHeat(),
         ghostDeltaMs: payload.totalTimeMs - ghostTotal,
         savedNewPb,
       };
       setSummary(result);
       playStageClearSound();
+      triggerHaptic('clear');
       trackFeverEvent('stage_cleared', {
         stage_id: result.stageId,
         clear_time_ms: result.clearTimeMs,
         scrapes: result.scrapeCount,
+        near_misses: result.nearMissCount,
       });
       controllerRef.current?.recordStageClear(result);
       onStageClear?.(result);
+
+      void submitStageRunToBackend(resolvedHubClient, {
+        stageKey: activeStageKey,
+        isDaily: Boolean(stage.isDaily),
+        challengeDate: stage.seed,
+        seed: stage.seed,
+        timeMs: payload.totalTimeMs,
+        peakHeat: result.peakHeat,
+        nearMissCount: result.nearMissCount,
+        ghostPayload: payload,
+      })
+        .then((res) => {
+          if (res) {
+            setSubmitResult(res);
+          }
+        })
+        .catch(() => {
+          // Offline / unauthenticated submission fails non-fatally.
+        });
 
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
@@ -461,12 +703,14 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const ghostPos = ghostRenderer.getPositionAt(elapsedMs, 'catmull-rom');
   const ghostTrail = ghostRenderer.getTrail(elapsedMs, 6, 400, 'catmull-rom');
   const heatPercent = Math.round(heat * 100);
+  const heatWarning = isOverheated || heat > 0.85;
   const heatColor =
     isOverheated || heat > 0.8
       ? 'bg-rose-500'
       : heat > 0.5
         ? 'bg-amber-400'
         : 'bg-cyan-400';
+  const cursorColor = getThermalColor(heat, isOverheated);
 
   return (
     <div
@@ -475,7 +719,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     >
       {/* Top Telemetry HUD */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900/90 border-b border-slate-800">
-        <div className="flex items-center gap-1.5" role="tablist" aria-label="Stage Selector">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Stage Selector">
           {FIRE_FINGER_STAGES.map((s) => (
             <button
               key={s.id}
@@ -491,9 +735,49 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
               S{s.id}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              setDailyDateKey(getTodayChallengeDateKey());
+              setShowStageSelect(true);
+            }}
+            data-testid="open-stage-select"
+            className="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-slate-800 text-cyan-300 hover:bg-slate-700"
+          >
+            All ({CAMPAIGN_STAGES.length})
+          </button>
+          <button
+            type="button"
+            onClick={selectDailyStage}
+            data-testid="daily-stage-btn"
+            className={`px-2.5 py-1 rounded-md text-xs font-bold uppercase transition-colors ${
+              stage.isDaily
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-800 text-amber-300 hover:bg-slate-700'
+            }`}
+          >
+            Daily
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowLeaderboard(true)}
+            data-testid="open-leaderboard"
+            className="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-slate-800 text-violet-300 hover:bg-slate-700"
+          >
+            Ranks
+          </button>
+          <button
+            type="button"
+            onClick={resetRun}
+            data-testid="hud-retry-btn"
+            title="Restart immediately (R)"
+            className="px-2 py-1 rounded-md text-xs font-bold uppercase bg-slate-800 text-slate-200 hover:bg-slate-700"
+          >
+            Restart
+          </button>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-mono">
+        <div className="flex items-center gap-3 text-xs font-mono">
           <div>
             <span className="text-slate-400 mr-1">TIME</span>
             <span className="text-white font-bold">{(elapsedMs / 1000).toFixed(2)}s</span>
@@ -508,9 +792,22 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
               {scrapes}
             </span>
           </div>
+          <div data-testid="hud-near-misses">
+            <span className="text-slate-400 mr-1">GRAZE</span>
+            <span className={nearMisses > 0 ? 'text-cyan-300 font-bold' : 'text-slate-500 font-bold'}>
+              {nearMisses}
+            </span>
+          </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-400">HEAT</span>
-            <div className="w-20 h-2.5 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+            <span className={heatWarning ? 'text-rose-400 font-bold animate-ff-heat-flash' : 'text-slate-400'}>
+              HEAT
+            </span>
+            <div
+              data-testid="heat-gauge"
+              className={`w-20 h-2.5 bg-slate-800 rounded-full overflow-hidden border ${
+                heatWarning ? 'border-rose-400 animate-ff-heat-flash' : 'border-slate-700'
+              }`}
+            >
               <div
                 className={`h-full transition-all duration-75 ${heatColor}`}
                 style={{ width: `${heatPercent}%` }}
@@ -567,6 +864,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
             onPointerCancel={handlePointerUp}
             data-testid="fire-finger-svg"
           >
+            <g
+              data-testid="arena-visual-group"
+              className={isShaking ? 'animate-ff-shake' : undefined}
+            >
             {/* Overheat Corridors */}
             {stage.overheatCorridors.map((zone) => (
               <rect
@@ -659,21 +960,41 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
               />
             ))}
 
-            {/* Pulsing Lasers */}
+            {/* Pulsing Lasers with glow halo & closing warning preview */}
             {stage.lasers.map((laser) => {
+              const state = getLaserWarningState(laser, elapsedMs);
               const open = isLaserOpen(laser, elapsedMs);
               return (
-                <line
-                  key={laser.id}
-                  x1={laser.segment.x1}
-                  y1={laser.segment.y1}
-                  x2={laser.segment.x2}
-                  y2={laser.segment.y2}
-                  stroke={open ? '#334155' : '#f43f5e'}
-                  strokeWidth={open ? 3 : 8}
-                  strokeDasharray={open ? '10 10' : undefined}
-                  strokeLinecap="round"
-                />
+                <g key={laser.id}>
+                  {!open && (
+                    <line
+                      x1={laser.segment.x1}
+                      y1={laser.segment.y1}
+                      x2={laser.segment.x2}
+                      y2={laser.segment.y2}
+                      stroke="#fb7185"
+                      strokeWidth={18}
+                      strokeOpacity={0.28}
+                      strokeLinecap="round"
+                    />
+                  )}
+                  <line
+                    x1={laser.segment.x1}
+                    y1={laser.segment.y1}
+                    x2={laser.segment.x2}
+                    y2={laser.segment.y2}
+                    stroke={
+                      state === 'closed'
+                        ? '#f43f5e'
+                        : state === 'closing'
+                          ? '#fbbf24'
+                          : '#334155'
+                    }
+                    strokeWidth={state === 'closed' ? 8 : state === 'closing' ? 5 : 3}
+                    strokeDasharray={open ? '10 10' : undefined}
+                    strokeLinecap="round"
+                  />
+                </g>
               );
             })}
 
@@ -718,31 +1039,54 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
               />
             )}
 
-            {/* Player Trail & Cursor */}
-            {trail.length > 1 && (
-              <polyline
-                points={trail.map((p) => `${p.x},${p.y}`).join(' ')}
-                fill="none"
-                stroke={isOverheated ? '#f43f5e' : '#38bdf8'}
-                strokeWidth={6}
-                strokeOpacity={0.85}
+            {/* Thermal Color-Graded Player Trail & Cursor */}
+            {trail.length > 1 &&
+              trail.slice(1).map((pt, idx) => {
+                const prev = trail[idx];
+                const opacity = 0.25 + ((idx + 1) / trail.length) * 0.7;
+                return (
+                  <line
+                    key={`trail-${idx}`}
+                    x1={prev.x}
+                    y1={prev.y}
+                    x2={pt.x}
+                    y2={pt.y}
+                    stroke={getThermalColor(pt.heat, isOverheated)}
+                    strokeWidth={3 + ((idx + 1) / trail.length) * 5}
+                    strokeOpacity={opacity}
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+            {sparks.map((spark) => (
+              <line
+                key={spark.id}
+                x1={spark.x}
+                y1={spark.y}
+                x2={spark.x + spark.dx}
+                y2={spark.y + spark.dy}
+                stroke={spark.color}
+                strokeWidth={3}
+                strokeOpacity={0.9}
                 strokeLinecap="round"
-                strokeLinejoin="round"
               />
-            )}
+            ))}
             {playerPos && (
               <circle
                 cx={playerPos.x}
                 cy={playerPos.y}
                 r={11}
-                fill={isOverheated ? '#f43f5e' : '#22d3ee'}
+                fill={cursorColor}
                 stroke="#ffffff"
                 strokeWidth={3}
               />
             )}
+            </g>
           </svg>
 
-          <ParticleEmitter ref={particleRef} />
+          <div className={`absolute inset-0 pointer-events-none ${isShaking ? 'animate-ff-shake' : ''}`}>
+            <ParticleEmitter ref={particleRef} />
+          </div>
 
           {/* Read-only Shared Run Result Overlay */}
           {activeSharedRun && !summary && (
@@ -752,7 +1096,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
             >
               <div className="bg-slate-900 border border-indigo-500/50 rounded-xl p-5 text-center max-w-xs w-full shadow-2xl">
                 <div className="text-indigo-300 text-xs font-black uppercase tracking-widest mb-1">
-                  Shared Run · Stage {activeSharedRun.stageId}
+                  {activeSharedRun.stageId === DAILY_STAGE_ID && activeSharedRun.date
+                    ? `Shared Run · Daily ${activeSharedRun.date}`
+                    : `Shared Run · Stage ${activeSharedRun.stageId}`}
                 </div>
                 <div
                   className="text-3xl font-black font-mono text-white mb-2"
@@ -770,7 +1116,9 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                     data-testid="shared-run-play-button"
                     className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold uppercase"
                   >
-                    Play Stage {activeSharedRun.stageId}
+                    {activeSharedRun.stageId === DAILY_STAGE_ID && activeSharedRun.date
+                      ? 'Play Daily Maze'
+                      : `Play Stage ${activeSharedRun.stageId}`}
                   </button>
                 </div>
               </div>
@@ -793,6 +1141,8 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                 <div className="text-xs text-slate-300 space-y-1 mb-5">
                   <div>Scrapes: {summary.scrapeCount}</div>
                   <div>Overheat Trips: {summary.overheatTrips}</div>
+                  <div>Near-Miss Grazes: {summary.nearMissCount}</div>
+                  <div>Peak Heat: {Math.round(summary.peakHeat * 100)}%</div>
                   <div>
                     vs Ghost:{' '}
                     <span
@@ -804,6 +1154,12 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                       {(Math.abs(summary.ghostDeltaMs) / 1000).toFixed(2)}s
                     </span>
                   </div>
+                  {submitResult && (
+                    <div className="text-cyan-300 font-bold" data-testid="summary-rank">
+                      Rank #{submitResult.rank} of {submitResult.totalPlayers}
+                      {submitResult.improved ? ' · New Record!' : ''}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center justify-center gap-2">
                   <button
@@ -825,7 +1181,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                         ? 'Copy Link'
                         : 'Share'}
                   </button>
-                  {summary.stageId < FIRE_FINGER_STAGES.length && (
+                  {!stage.isDaily && summary.stageId < CAMPAIGN_STAGES.length && (
                     <button
                       type="button"
                       onClick={() => selectStage(summary.stageId + 1)}
@@ -864,6 +1220,46 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         queuedCount={Math.max(0, toastQueue.length - 1)}
         onDismiss={() => setToastQueue((prev) => prev.slice(1))}
       />
+
+      {showStageSelect && (
+        <StageSelectGrid
+          stages={CAMPAIGN_STAGES}
+          dailyStage={dailyStage}
+          activeStageKey={activeStageKey}
+          onSelectStage={selectStage}
+          onSelectDaily={selectDailyStage}
+          onClose={() => setShowStageSelect(false)}
+        />
+      )}
+
+      {showLeaderboard && (
+        <LeaderboardPanel
+          stageName={stage.name}
+          entries={leaderboardEntries}
+          loading={leaderboardLoading}
+          error={leaderboardError}
+          selectedRivalUserId={selectedRival?.userId ?? null}
+          hasLocalPb={Boolean(savedLocalPb)}
+          onSelectRival={(entry) => {
+            if (!entry || !entry.ghostPayload) {
+              setSelectedRival(null);
+              setPreferLocalPb(Boolean(savedLocalPb));
+            } else {
+              setSelectedRival({
+                userId: entry.userId,
+                ghostPayload: entry.ghostPayload,
+              });
+              setPreferLocalPb(false);
+            }
+            setShowLeaderboard(false);
+            resetRun();
+          }}
+          onRefresh={() => {
+            void loadLeaderboard();
+          }}
+          onClose={() => setShowLeaderboard(false)}
+        />
+      )}
     </div>
   );
 };

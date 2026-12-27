@@ -58,4 +58,13 @@ export function playUnlockSound(): void {
   }
 }
 
+export function playNearMissSound(heat: number): void {
+  try {
+    const pitch = Math.min(1.8, Math.max(1.1, 1.15 + heat * 0.55));
+    void playAudio('ui.tap', { volume: 0.35, playbackRate: pitch });
+  } catch {
+    // Ignore audio errors so gameplay is never blocked.
+  }
+}
+
 export { isAudioMuted, setAudioMasterVolume, toggleAudioMute };
