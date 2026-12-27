@@ -10,7 +10,14 @@ import {
 } from '@digitalcanopy/security';
 
 const distDir = path.resolve(process.cwd(), 'dist');
-const env = resolveDeploymentEnvironment(process.env);
+const hasExplicitEnv = Boolean(
+  process.env.NEXT_PUBLIC_ENVIRONMENT ||
+    process.env.DEPLOYMENT_ENV ||
+    process.env.APP_ENV ||
+    process.env.VERCEL_ENV ||
+    process.env.NODE_ENV
+);
+const env = hasExplicitEnv ? resolveDeploymentEnvironment(process.env) : 'production';
 
 // 1. Audit public environment variables for accidentally exposed secrets
 const envFindings = auditPublicEnv(process.env, {

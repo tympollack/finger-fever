@@ -200,4 +200,70 @@ describe('2D CCD & FingerTrajectoryTracker', () => {
     tracker.checkDynamicHazards(160, overlappingSeg, afterSeg);
     expect(hits).toEqual(['osc1', 'osc1']);
   });
+
+  it('does not inflate velocity or falsely overheat when stepCooling runs between safe pointer moves', () => {
+    const tracker = new FingerTrajectoryTracker({
+      safeVelocityPxPerSec: 350,
+      heatGainRate: 0.9,
+      heatCoolRate: 0.55,
+    });
+    const corridor = {
+      safeVelocityPxPerSec: 150,
+      heatMultiplier: 2.0,
+      ambientHeatPerSec: 0,
+    };
+
+    tracker.beginTouch(100, 500, 0);
+    // 2.24 px every 16ms = 140 px/s (below 150 px/s corridor limit), with RAF checkDynamicHazards 1ms before each move
+    let x = 100;
+    for (let step = 1; step <= 60; step++) {
+      const moveTs = step * 16;
+      tracker.checkDynamicHazards(moveTs - 1, [], [], corridor);
+      x += 2.24;
+      tracker.moveTouch(x, 500, moveTs, [], corridor);
+      expect(tracker.getSpeed()).toBeCloseTo(140, 1);
+    }
+
+    expect(tracker.getHeat()).toBe(0);
+    expect(tracker.getIsOverheated()).toBe(false);
+    expect(tracker.getOverheatTripCount()).toBe(0);
+  });
+
+  it('treats touching a wall centerline and retreating as a scrape, and continuing through as a crossing', () => {
+    const divider: Segment2D = {
+      id: 'div-1',
+      x1: 500,
+      y1: 100,
+      x2: 500,
+      y2: 900,
+      thickness: 4,
+      kind: 'wall',
+    };
+
+    // Direct sweptCircleVsSegment: ending on centerline is contact, not crossing
+    const touchHit = sweptCircleVsSegment({ x: 480, y: 500 }, { x: 500, y: 500 }, 6, divider);
+    expect(touchHit).not.toBeNull();
+    expect(touchHit?.crossed).toBe(false);
+
+    // Touch centerline then retreat to same side -> scrape only (never crossed)
+    const tracker = new FingerTrajectoryTracker({ fingerRadius: 6 });
+    tracker.beginTouch(480, 500, 0);
+    const arrive = tracker.moveTouch(500, 500, 16, [divider]);
+    expect(arrive).not.toBeNull();
+    expect(arrive?.crossed).toBe(false);
+    const retreat = tracker.moveTouch(480, 500, 32, [divider]);
+    expect(retreat).not.toBeNull();
+    expect(retreat?.crossed).toBe(false);
+
+    // Touch centerline, slide along it, then exit on opposite side -> crossing detected
+    tracker.reset();
+    tracker.beginTouch(480, 500, 0);
+    const arrive2 = tracker.moveTouch(500, 500, 16, [divider]);
+    expect(arrive2?.crossed).toBe(false);
+    const slide = tracker.moveTouch(500, 520, 32, [divider]);
+    expect(slide?.crossed).toBe(false);
+    const exitOpposite = tracker.moveTouch(520, 520, 48, [divider]);
+    expect(exitOpposite).not.toBeNull();
+    expect(exitOpposite?.crossed).toBe(true);
+  });
 });

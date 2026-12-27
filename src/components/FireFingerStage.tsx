@@ -8,6 +8,9 @@ import {
   attachOnlineFlushListener,
   createDefaultHubClientFromEnv,
   createFireFingerSyncAdapter,
+  hasHubAuthSession,
+  resolveHubSessionUserId,
+  subscribeHubAuthUserId,
 } from '../achievements/hubProfileSync';
 import { trackFeverEvent } from '../analytics/feverAnalytics';
 import {
@@ -53,6 +56,7 @@ import {
   getTodayChallengeDateKey,
   isLaserOpen,
   isPointInCircle,
+  moveTouchWithLaserSplits,
 } from '../stages';
 import { FEVER_THEME_COLORS } from '../theme/tokens';
 import { AchievementToast } from './AchievementToast';
@@ -109,6 +113,7 @@ export interface FireFingerStageProps {
   onOverheat?: (stageId: number, heat: number) => void;
   extraHud?: React.ReactNode;
   supabaseClient?: SupabaseUnlockClient | null;
+  hubUserId?: string | null;
   achievementStorage?: IAchievementStorageAdapter;
   initialStageId?: number;
   sharedRun?: SharedRunResult | null;
@@ -121,6 +126,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   onOverheat,
   extraHud,
   supabaseClient,
+  hubUserId,
   achievementStorage,
   initialStageId,
   sharedRun = null,
@@ -138,8 +144,15 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [dailyDateKey, setDailyDateKey] = useState<string>(
     () => sharedRun?.date ?? getTodayChallengeDateKey()
   );
+  const [pickerDailyDateKey, setPickerDailyDateKey] = useState<string>(() =>
+    getTodayChallengeDateKey()
+  );
   const [activeSharedRun, setActiveSharedRun] = useState<SharedRunResult | null>(sharedRun);
   const dailyStage = useMemo(() => generateDailyStage(dailyDateKey), [dailyDateKey]);
+  const pickerDailyStage = useMemo(
+    () => generateDailyStage(pickerDailyDateKey),
+    [pickerDailyDateKey]
+  );
   const stage = useMemo(
     () => (stageId === DAILY_STAGE_ID ? dailyStage : getStageById(stageId)),
     [stageId, dailyStage]
@@ -187,6 +200,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const recorderRef = useRef<RunTelemetryRecorder>(new RunTelemetryRecorder(25));
   const runStartMsRef = useRef<number>(0);
   const prevTickElapsedRef = useRef<number>(0);
+  const prevMoveElapsedRef = useRef<number>(0);
   const hitCheckpointsRef = useRef<Set<number>>(new Set());
   const activePointerIdRef = useRef<number | null>(null);
   const wallCrossedRef = useRef<boolean>(false);
@@ -196,6 +210,42 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     () => (supabaseClient !== undefined ? supabaseClient : createDefaultHubClientFromEnv()),
     [supabaseClient]
   );
+  const [authState, setAuthState] = useState<{ ready: boolean; userId: string | null }>(() => {
+    if (hubUserId !== undefined) {
+      return { ready: true, userId: hubUserId?.trim() || null };
+    }
+    if (hasHubAuthSession(resolvedHubClient)) {
+      return { ready: false, userId: null };
+    }
+    return { ready: true, userId: null };
+  });
+
+  useEffect(() => {
+    if (hubUserId !== undefined) {
+      setAuthState({ ready: true, userId: hubUserId?.trim() || null });
+      return;
+    }
+    if (!hasHubAuthSession(resolvedHubClient)) {
+      setAuthState({ ready: true, userId: null });
+      return;
+    }
+    let cancelled = false;
+    setAuthState({ ready: false, userId: null });
+    void resolveHubSessionUserId(resolvedHubClient).then((uid) => {
+      if (!cancelled) {
+        setAuthState({ ready: true, userId: uid });
+      }
+    });
+    const unsubAuth = subscribeHubAuthUserId(resolvedHubClient, (uid) => {
+      if (!cancelled) {
+        setAuthState({ ready: true, userId: uid });
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubAuth();
+    };
+  }, [resolvedHubClient, hubUserId]);
 
   const triggerShake = useCallback(() => {
     setIsShaking(false);
@@ -239,10 +289,18 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   }, []);
 
   useEffect(() => {
-    const sync = resolvedHubClient ? createFireFingerSyncAdapter(resolvedHubClient) : undefined;
+    if (!authState.ready) {
+      return;
+    }
+    const canSyncToHub =
+      Boolean(resolvedHubClient) && (Boolean(achievementStorage) || authState.userId !== null);
+    const sync = canSyncToHub && resolvedHubClient
+      ? createFireFingerSyncAdapter(resolvedHubClient)
+      : undefined;
 
     const controller = new FireFingerGameController({
       stageId: stage.id,
+      userId: authState.userId,
       storage: achievementStorage,
       sync,
       autoFlush: Boolean(sync),
@@ -287,7 +345,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       controller.dispose();
       controllerRef.current = null;
     };
-  }, [resolvedHubClient, achievementStorage]);
+  }, [resolvedHubClient, achievementStorage, authState.ready, authState.userId]);
 
   useEffect(() => {
     controllerRef.current?.setStage(stage.id);
@@ -415,6 +473,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
         const currSegments = getActiveStageSegments(stage, nextElapsed);
         const zone = getHeatZoneAt(stage, lastPos);
         trackerRef.current.checkDynamicHazards(now, currSegments, prevSegments, zone);
+        recorderRef.current.sample(lastPos.x, lastPos.y, now);
       }
       prevTickElapsedRef.current = nextElapsed;
       setElapsedMs(nextElapsed);
@@ -468,6 +527,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     activePointerIdRef.current = null;
     wallCrossedRef.current = false;
     prevTickElapsedRef.current = 0;
+    prevMoveElapsedRef.current = 0;
     setGhostRevision((rev) => rev + 1);
     setIsRunning(false);
     setElapsedMs(0);
@@ -551,11 +611,32 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const toStageCoords = (clientX: number, clientY: number): Vec2 | null => {
     const svg = svgRef.current;
     if (!svg) return null;
+
+    const ctm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+    if (ctm && ctm.a !== 0 && ctm.d !== 0) {
+      try {
+        const inv = ctm.inverse();
+        const x = clientX * inv.a + clientY * inv.c + inv.e;
+        const y = clientX * inv.b + clientY * inv.d + inv.f;
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          return {
+            x: Math.min(1000, Math.max(0, x)),
+            y: Math.min(1000, Math.max(0, y)),
+          };
+        }
+      } catch {
+        // Fall back to aspect-ratio-aware bounding box projection
+      }
+    }
+
     const rect = svg.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
+    const scale = Math.min(rect.width, rect.height) / 1000;
+    const offsetX = rect.left + (rect.width - 1000 * scale) * 0.5;
+    const offsetY = rect.top + (rect.height - 1000 * scale) * 0.5;
     return {
-      x: Math.min(1000, Math.max(0, ((clientX - rect.left) / rect.width) * 1000)),
-      y: Math.min(1000, Math.max(0, ((clientY - rect.top) / rect.height) * 1000)),
+      x: Math.min(1000, Math.max(0, (clientX - offsetX) / scale)),
+      y: Math.min(1000, Math.max(0, (clientY - offsetY) / scale)),
     };
   };
 
@@ -579,6 +660,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     const now = performance.now();
     runStartMsRef.current = now;
     prevTickElapsedRef.current = 0;
+    prevMoveElapsedRef.current = 0;
     trackerRef.current.beginTouch(pt.x, pt.y, now);
     recorderRef.current.start(stage.id, pt.x, pt.y, now);
     trackFeverEvent('stage_started', { stage_id: stage.id });
@@ -594,11 +676,26 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
 
     const now = performance.now();
     const runElapsed = Math.max(0, now - runStartMsRef.current);
-    const segments = getActiveStageSegments(stage, runElapsed);
-    const zone = getHeatZoneAt(stage, pt);
+    const from = trackerRef.current.getLastPosition();
 
-    trackerRef.current.moveTouch(pt.x, pt.y, now, segments, zone);
+    if (from) {
+      moveTouchWithLaserSplits(
+        trackerRef.current,
+        stage,
+        from,
+        pt,
+        prevMoveElapsedRef.current,
+        runElapsed,
+        runStartMsRef.current
+      );
+    } else {
+      const segments = getActiveStageSegments(stage, runElapsed);
+      const zone = getHeatZoneAt(stage, pt);
+      trackerRef.current.moveTouch(pt.x, pt.y, now, segments, zone);
+    }
+
     recorderRef.current.sample(pt.x, pt.y, now);
+    prevMoveElapsedRef.current = runElapsed;
     prevTickElapsedRef.current = runElapsed;
     setPlayerPos(pt);
     setTrail((prev) => [
@@ -738,7 +835,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
           <button
             type="button"
             onClick={() => {
-              setDailyDateKey(getTodayChallengeDateKey());
+              setPickerDailyDateKey(getTodayChallengeDateKey());
               setShowStageSelect(true);
             }}
             data-testid="open-stage-select"
@@ -1224,7 +1321,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       {showStageSelect && (
         <StageSelectGrid
           stages={CAMPAIGN_STAGES}
-          dailyStage={dailyStage}
+          dailyStage={pickerDailyStage}
           activeStageKey={activeStageKey}
           onSelectStage={selectStage}
           onSelectDaily={selectDailyStage}

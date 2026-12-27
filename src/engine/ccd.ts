@@ -133,6 +133,24 @@ export function segmentToSegmentClosest(
 }
 
 /**
+ * Returns the signed side of point `p` relative to the directed line through
+ * segment `seg`: `-1`, `0` (on the line within 1e-6 px), or `1`.
+ */
+export function pointSegmentSide(p: Vec2, seg: Segment2D): -1 | 0 | 1 {
+  const dx = seg.x2 - seg.x1;
+  const dy = seg.y2 - seg.y1;
+  const len = Math.hypot(dx, dy);
+  if (len <= EPS) {
+    return 0;
+  }
+  const signedDist = (dx * (p.y - seg.y1) - dy * (p.x - seg.x1)) / len;
+  if (Math.abs(signedDist) <= 1e-6) {
+    return 0;
+  }
+  return signedDist > 0 ? 1 : -1;
+}
+
+/**
  * Continuous collision detection for a circle of `radius` sweeping linearly
  * from `from` to `to` against a wall segment (including its thickness).
  * Guaranteed to catch thin 2px walls crossed at arbitrary velocities.
@@ -150,7 +168,8 @@ export function sweptCircleVsSegment(
   const q1: Vec2 = { x: seg.x2, y: seg.y2 };
 
   const crossHit = segmentSegmentIntersection(from, to, q0, q1);
-  const crossed = crossHit !== null;
+  const crossed =
+    crossHit !== null && pointSegmentSide(from, seg) * pointSegmentSide(to, seg) < 0;
 
   const startCheck = pointToSegmentDistance(from, seg);
   if (startCheck.distance <= effectiveRadius) {

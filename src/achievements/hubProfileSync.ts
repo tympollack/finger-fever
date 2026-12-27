@@ -120,3 +120,62 @@ export function attachOnlineFlushListener(tracker: AchievementTracker): () => vo
     window.removeEventListener('online', onOnline);
   };
 }
+
+interface SupabaseAuthLike {
+  getSession?: () => Promise<{ data?: { session?: { user?: { id?: string } | null } | null } }>;
+  getUser?: () => Promise<{ data?: { user?: { id?: string } | null } }>;
+  onAuthStateChange?: (
+    callback: (
+      event: string,
+      session: { user?: { id?: string } | null } | null
+    ) => void
+  ) => { data?: { subscription?: { unsubscribe?: () => void } } } | null;
+}
+
+export function hasHubAuthSession(client: SupabaseUnlockClient | null): boolean {
+  const auth = (client as unknown as { auth?: SupabaseAuthLike } | null)?.auth;
+  return Boolean(
+    auth && (typeof auth.getSession === 'function' || typeof auth.getUser === 'function')
+  );
+}
+
+export async function resolveHubSessionUserId(
+  client: SupabaseUnlockClient | null
+): Promise<string | null> {
+  const auth = (client as unknown as { auth?: SupabaseAuthLike } | null)?.auth;
+  if (!auth) {
+    return null;
+  }
+  try {
+    if (typeof auth.getSession === 'function') {
+      const result = await auth.getSession();
+      const id = result?.data?.session?.user?.id?.trim();
+      return id || null;
+    }
+    if (typeof auth.getUser === 'function') {
+      const result = await auth.getUser();
+      const id = result?.data?.user?.id?.trim();
+      return id || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function subscribeHubAuthUserId(
+  client: SupabaseUnlockClient | null,
+  onChange: (userId: string | null) => void
+): () => void {
+  const auth = (client as unknown as { auth?: SupabaseAuthLike } | null)?.auth;
+  if (!auth || typeof auth.onAuthStateChange !== 'function') {
+    return () => {};
+  }
+  const res = auth.onAuthStateChange((_event, session) => {
+    const id = session?.user?.id?.trim();
+    onChange(id || null);
+  });
+  return () => {
+    res?.data?.subscription?.unsubscribe?.();
+  };
+}

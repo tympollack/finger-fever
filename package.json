@@ -11,8 +11,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "deploy:staging": "npm run build && npx wrangler pages deploy dist --project-name=finger-fever --branch=staging",
-    "deploy:production": "npm run build && npx wrangler pages deploy dist --project-name=finger-fever --branch=main"
+    "deploy:staging": "DEPLOYMENT_ENV=staging npm run build && npx wrangler pages deploy dist --project-name=finger-fever --branch=staging",
+    "deploy:production": "DEPLOYMENT_ENV=production npm run build && npx wrangler pages deploy dist --project-name=finger-fever --branch=main"
   },
   "dependencies": {
     "@digitalcanopy/achievements": "^0.2.0",

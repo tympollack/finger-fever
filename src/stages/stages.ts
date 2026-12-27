@@ -36,6 +36,66 @@ export function isLaserOpen(laser: PulsingLaserHazard, elapsedMs: number): boole
 }
 
 /**
+ * Returns sorted, deduplicated elapsed timestamps strictly inside `(startMs, endMs)`
+ * where any pulsing laser transitions between open and closed states.
+ */
+export function getLaserTransitionTimesInInterval(
+  lasers: readonly PulsingLaserHazard[],
+  startMs: number,
+  endMs: number
+): number[] {
+  if (endMs <= startMs || lasers.length === 0) {
+    return [];
+  }
+
+  const transitions: number[] = [];
+  const EPS = 1e-6;
+
+  for (let i = 0; i < lasers.length; i++) {
+    const laser = lasers[i];
+    const cycle = laser.cycleDurationMs;
+    const open = laser.openDurationMs;
+    if (cycle <= 0 || open <= 0 || open >= cycle) {
+      continue;
+    }
+
+    const offset = laser.phaseOffsetMs - laser.startTimeMs;
+    const shiftedStart = startMs + offset;
+    const shiftedEnd = endMs + offset;
+
+    const minK = Math.floor(shiftedStart / cycle) - 1;
+    const maxK = Math.ceil(shiftedEnd / cycle) + 1;
+    if (maxK - minK > 64) {
+      continue;
+    }
+
+    for (let k = minK; k <= maxK; k++) {
+      const tOpen = k * cycle - offset;
+      if (tOpen > startMs + EPS && tOpen < endMs - EPS) {
+        transitions.push(tOpen);
+      }
+      const tClose = k * cycle + open - offset;
+      if (tClose > startMs + EPS && tClose < endMs - EPS) {
+        transitions.push(tClose);
+      }
+    }
+  }
+
+  if (transitions.length <= 1) {
+    return transitions;
+  }
+
+  transitions.sort((a, b) => a - b);
+  const deduped: number[] = [transitions[0]];
+  for (let i = 1; i < transitions.length; i++) {
+    if (transitions[i] - deduped[deduped.length - 1] > EPS) {
+      deduped.push(transitions[i]);
+    }
+  }
+  return deduped;
+}
+
+/**
  * Evaluates the current segment endpoints for a moving oscillator wall.
  */
 export function getOscillatorSegment(

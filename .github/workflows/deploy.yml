@@ -21,17 +21,15 @@ on:
           - production
 
 jobs:
-  verify-and-deploy:
-    name: Verify & Deploy Cloudflare Pages
+  verify:
+    name: Verify Build & Security Artifacts
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      deployments: write
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
       VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+      DEPLOYMENT_ENV: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && 'staging' || 'production' }}
 
     steps:
       - name: Checkout repository
@@ -62,6 +60,14 @@ jobs:
             exit 1
           fi
           test -f dist/_headers && grep -q 'Content-Security-Policy' dist/_headers
+          if grep -q 'unsafe-eval' dist/_headers; then
+            echo "::error::dist/_headers must not allow unsafe-eval in staging or production builds."
+            exit 1
+          fi
+          if [ "$DEPLOYMENT_ENV" = "production" ] && ! grep -q 'Strict-Transport-Security' dist/_headers; then
+            echo "::error::Production dist/_headers must include Strict-Transport-Security (HSTS)."
+            exit 1
+          fi
           grep -q '/api/health' dist/_headers && grep -q 'application/json' dist/_headers
           node -e '
             const fs = require("node:fs");
@@ -74,13 +80,40 @@ jobs:
             console.log("Verified valid JSON health and version artifacts");
           '
 
+      - name: Upload Build Artifact for Deployment
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: finger-fever-dist
+          path: dist
+          retention-days: 1
+
+  deploy:
+    name: Deploy Cloudflare Pages
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+    steps:
+      - name: Download Verified Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: finger-fever-dist
+          path: dist
+
       - name: Check Cloudflare Secret Configuration
-        if: github.event_name != 'pull_request' && (env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == '')
+        if: env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == ''
         run: |
           echo "::warning title=Missing Cloudflare Credentials::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not configured in repository secrets. Verification passed, but automated Cloudflare Pages deployment is skipped. Add both secrets under GitHub Settings -> Secrets -> Actions to enable CI/CD deployment."
 
       - name: Deploy Staging to Cloudflare Pages (staging -> fingerfever-stag.sunshade.icu)
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
@@ -88,7 +121,7 @@ jobs:
           command: pages deploy dist --project-name=finger-fever --branch=staging
 
       - name: Smoke Test Staging Health & Version JSON Endpoints
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
         run: |
           node -e '
             const baseUrl = "https://staging.finger-fever.pages.dev";
@@ -117,7 +150,7 @@ jobs:
           '
 
       - name: Deploy Production to Cloudflare Pages (main -> fingerfever.sunshade.icu)
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
@@ -125,7 +158,7 @@ jobs:
           command: pages deploy dist --project-name=finger-fever --branch=main
 
       - name: Smoke Test Production Health & Version JSON Endpoints
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
         run: |
           node -e '
             const baseUrl = "https://finger-fever.pages.dev";

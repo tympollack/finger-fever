@@ -4,6 +4,7 @@ export {
   CAMPAIGN_STAGES,
   getStageById,
   isLaserOpen,
+  getLaserTransitionTimesInInterval,
   getOscillatorSegment,
   getActiveStageSegments,
   getHeatZoneAt,
@@ -16,3 +17,4 @@ export {
   generateDailyStage,
   getStageKey,
 } from './dailyGenerator';
+export { moveTouchWithLaserSplits } from './laserSweeps';

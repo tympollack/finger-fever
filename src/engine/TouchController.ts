@@ -1,6 +1,8 @@
 import {
   findEarliestCollision,
+  pointSegmentSide,
   pointToSegmentDistance,
+  segmentSegmentIntersection,
   segmentToSegmentClosest,
   sweptCircleVsSegment,
 } from './ccd';
@@ -44,7 +46,8 @@ export class FingerTrajectoryTracker {
 
   private active = false;
   private lastPos: Vec2 | null = null;
-  private lastTimestampMs: number | null = null;
+  private lastMoveTimestampMs: number | null = null;
+  private lastThermalTimestampMs: number | null = null;
   private heat = 0;
   private peakHeat = 0;
   private isOverheated = false;
@@ -55,6 +58,7 @@ export class FingerTrajectoryTracker {
   private nearMissCount = 0;
   private lastNearMissBySegment = new Map<string, number>();
   private overlappingSegmentIds = new Set<string>();
+  private lastNonZeroSideBySegment = new Map<string, -1 | 1>();
 
   constructor(config: TouchControllerConfig = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -84,8 +88,10 @@ export class FingerTrajectoryTracker {
   beginTouch(x: number, y: number, timestampMs: number): void {
     this.active = true;
     this.lastPos = { x, y };
-    this.lastTimestampMs = timestampMs;
+    this.lastMoveTimestampMs = timestampMs;
+    this.lastThermalTimestampMs = timestampMs;
     this.currentSpeed = 0;
+    this.lastNonZeroSideBySegment.clear();
     this.pushSample({
       x,
       y,
@@ -104,15 +110,20 @@ export class FingerTrajectoryTracker {
     segments: readonly Segment2D[],
     heatZone?: HeatZoneModifier
   ): CollisionEvent | null {
-    if (!this.active || this.lastPos === null || this.lastTimestampMs === null) {
+    if (!this.active || this.lastPos === null || this.lastMoveTimestampMs === null) {
       this.beginTouch(x, y, timestampMs);
       return null;
     }
 
     const from = this.lastPos;
     const to: Vec2 = { x, y };
-    const dtMs = Math.max(0.001, timestampMs - this.lastTimestampMs);
+    const dtMs = Math.max(0.001, timestampMs - this.lastMoveTimestampMs);
     const dtSec = dtMs / 1000;
+    const thermalDtMs = Math.max(
+      0,
+      timestampMs - (this.lastThermalTimestampMs ?? this.lastMoveTimestampMs)
+    );
+    const thermalDtSec = thermalDtMs / 1000;
 
     const dx = to.x - from.x;
     const dy = to.y - from.y;
@@ -127,12 +138,12 @@ export class FingerTrajectoryTracker {
     const heatMult = heatZone?.heatMultiplier ?? 1;
     const ambient = heatZone?.ambientHeatPerSec ?? 0;
 
-    let heatDelta = ambient * dtSec;
+    let heatDelta = ambient * thermalDtSec;
     if (speedPxPerSec > safeVel) {
       const excessRatio = (speedPxPerSec - safeVel) / Math.max(1, safeVel);
-      heatDelta += excessRatio * this.config.heatGainRate * heatMult * dtSec;
+      heatDelta += excessRatio * this.config.heatGainRate * heatMult * thermalDtSec;
     } else {
-      heatDelta -= this.config.heatCoolRate * dtSec;
+      heatDelta -= this.config.heatCoolRate * thermalDtSec;
     }
 
     const prevOverheated = this.isOverheated;
@@ -167,6 +178,36 @@ export class FingerTrajectoryTracker {
       }
     }
 
+    let crossed = hit?.crossed ?? false;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const q0: Vec2 = { x: seg.x1, y: seg.y1 };
+      const q1: Vec2 = { x: seg.x2, y: seg.y2 };
+      const touchedCenterline = segmentSegmentIntersection(from, to, q0, q1) !== null;
+      const fromSide = pointSegmentSide(from, seg);
+      const toSide = pointSegmentSide(to, seg);
+
+      if (touchedCenterline) {
+        if (fromSide !== 0 && toSide !== 0 && fromSide !== toSide) {
+          crossed = true;
+          this.lastNonZeroSideBySegment.delete(seg.id);
+        } else if (fromSide !== 0 && toSide === 0) {
+          this.lastNonZeroSideBySegment.set(seg.id, fromSide);
+        } else if (fromSide === 0 && toSide !== 0) {
+          const prevSide = this.lastNonZeroSideBySegment.get(seg.id);
+          // With no recorded approach side, the finger materialized on the
+          // centerline (e.g. a laser closing on it). The finger radius straddles
+          // both sides of the wall, so exiting in either direction is a breach.
+          if (prevSide === undefined || prevSide !== toSide) {
+            crossed = true;
+          }
+          this.lastNonZeroSideBySegment.delete(seg.id);
+        }
+      } else if (toSide !== 0) {
+        this.lastNonZeroSideBySegment.delete(seg.id);
+      }
+    }
+
     let collisionEvent: CollisionEvent | null = null;
     if (hit !== null) {
       this.scrapeCount += 1;
@@ -181,7 +222,7 @@ export class FingerTrajectoryTracker {
         speedPxPerSec,
         timestampMs,
         kind: hit.segment.kind ?? 'wall',
-        crossed: hit.crossed,
+        crossed,
       };
       this.collisionListeners.forEach((listener) => listener(collisionEvent!));
     } else if (speedPxPerSec > 40 && this.config.nearMissDistance > 0) {
@@ -239,7 +280,11 @@ export class FingerTrajectoryTracker {
     this.velocityListeners.forEach((listener) => listener(tick));
 
     this.lastPos = to;
-    this.lastTimestampMs = timestampMs;
+    this.lastMoveTimestampMs = timestampMs;
+    this.lastThermalTimestampMs = Math.max(
+      this.lastThermalTimestampMs ?? timestampMs,
+      timestampMs
+    );
     this.pushSample({
       x,
       y,
@@ -254,10 +299,10 @@ export class FingerTrajectoryTracker {
   }
 
   stepCooling(timestampMs: number, heatZone?: HeatZoneModifier): void {
-    if (this.lastTimestampMs === null || this.lastPos === null) {
+    if (this.lastThermalTimestampMs === null || this.lastPos === null) {
       return;
     }
-    const dtMs = Math.max(0, timestampMs - this.lastTimestampMs);
+    const dtMs = Math.max(0, timestampMs - this.lastThermalTimestampMs);
     if (dtMs === 0) {
       return;
     }
@@ -269,7 +314,7 @@ export class FingerTrajectoryTracker {
       this.isOverheated = false;
     }
     this.currentSpeed = 0;
-    this.lastTimestampMs = timestampMs;
+    this.lastThermalTimestampMs = timestampMs;
 
     const tick: VelocityTickEvent = {
       position: this.lastPos,
@@ -378,7 +423,8 @@ export class FingerTrajectoryTracker {
   reset(): void {
     this.active = false;
     this.lastPos = null;
-    this.lastTimestampMs = null;
+    this.lastMoveTimestampMs = null;
+    this.lastThermalTimestampMs = null;
     this.heat = 0;
     this.peakHeat = 0;
     this.isOverheated = false;
@@ -389,6 +435,7 @@ export class FingerTrajectoryTracker {
     this.nearMissCount = 0;
     this.lastNearMissBySegment.clear();
     this.overlappingSegmentIds.clear();
+    this.lastNonZeroSideBySegment.clear();
   }
 
   getHeat(): number {

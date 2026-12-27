@@ -23,12 +23,22 @@ export interface StageClearReport {
   timestampMs?: number;
 }
 
+export const ACHIEVEMENT_STORAGE_KEY_PREFIX = 'fire_finger:achievements:v1';
+
+export function resolveAchievementStorageKey(userId?: string | null): string {
+  const trimmed = userId?.trim();
+  return trimmed
+    ? `${ACHIEVEMENT_STORAGE_KEY_PREFIX}:user:${trimmed}`
+    : `${ACHIEVEMENT_STORAGE_KEY_PREFIX}:anon`;
+}
+
 export interface FireFingerGameControllerOptions {
   storage?: IAchievementStorageAdapter;
   sync?: IAchievementSyncAdapter;
   autoFlush?: boolean;
   onUnlock?: (unlock: AchievementUnlockEvent) => void;
   stageId?: number;
+  userId?: string | null;
 }
 
 /**
@@ -54,13 +64,20 @@ export class FireFingerGameController {
       buildBaselineGhostFromStage(this.stage)
     );
 
+    const normalizedUserId = options.userId?.trim() || null;
+    const storage =
+      options.storage ??
+      new LocalStorageAdapter({
+        storageKey: resolveAchievementStorageKey(normalizedUserId),
+      });
+    const canSync =
+      Boolean(options.sync) && (Boolean(options.storage) || normalizedUserId !== null);
+
     this.achievementTracker = new AchievementTracker({
       definitions: FIRE_FINGER_ACHIEVEMENTS,
-      storage:
-        options.storage ??
-        new LocalStorageAdapter({ storageKey: 'fire_finger:achievements:v1' }),
-      sync: options.sync,
-      autoFlush: options.autoFlush,
+      storage,
+      sync: canSync ? options.sync : undefined,
+      autoFlush: canSync ? options.autoFlush : false,
     });
 
     if (options.onUnlock) {
