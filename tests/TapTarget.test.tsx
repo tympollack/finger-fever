@@ -37,7 +37,7 @@ describe('TapTarget Component', () => {
     });
 
     const perfSpy = vi.spyOn(performance, 'now');
-    let currentTime = 5000;
+    const currentTime = 5000;
     perfSpy.mockImplementation(() => currentTime);
 
     render(
