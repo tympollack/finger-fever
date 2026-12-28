@@ -5,6 +5,11 @@ import { ScorePanel } from './ScorePanel';
 import { ParticleEmitter, ParticleEmitterHandle } from './ParticleEmitter';
 import { GesturePromptType, HitResult } from '../types';
 import { hydrateFingerFeverCatalog } from '../assets/assetManifest';
+import {
+  markRhythmTutorialSeen,
+  shouldShowRhythmTutorial,
+} from '../settings/localSettings';
+import { RhythmTutorialModal } from './RhythmTutorialModal';
 
 interface TargetInstance {
   id: string;
@@ -61,7 +66,14 @@ const PROMPT_TYPES: GesturePromptType[] = [
   'swipe_down',
 ];
 
-export const ArcadeStage: React.FC = () => {
+export interface ArcadeStageProps {
+  tutorialVersion?: number;
+}
+
+export const ArcadeStage: React.FC<ArcadeStageProps> = ({ tutorialVersion = 1 }) => {
+  const [showTutorial, setShowTutorial] = useState<boolean>(() =>
+    shouldShowRhythmTutorial(tutorialVersion)
+  );
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isGameOver, setIsGameOver] = useState<boolean>(false);
   const [{ score, combo, maxCombo }, dispatchScore] = useReducer(scoreReducer, {
@@ -94,6 +106,28 @@ export const ArcadeStage: React.FC = () => {
   useEffect(() => {
     void hydrateFingerFeverCatalog();
   }, []);
+
+  useEffect(() => {
+    if (!isPlaying && shouldShowRhythmTutorial(tutorialVersion)) {
+      setShowTutorial(true);
+    }
+  }, [tutorialVersion, isPlaying]);
+
+  const handleDismissTutorial = useCallback(() => {
+    markRhythmTutorialSeen(tutorialVersion);
+    setShowTutorial(false);
+  }, [tutorialVersion]);
+
+  const backgroundRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (backgroundRef.current) {
+      if (showTutorial) {
+        backgroundRef.current.setAttribute('inert', '');
+      } else {
+        backgroundRef.current.removeAttribute('inert');
+      }
+    }
+  }, [showTutorial]);
 
   const handleMiss = useCallback((targetId: string) => {
     if (handledTargetIdsRef.current.has(targetId)) return;
@@ -279,8 +313,9 @@ export const ArcadeStage: React.FC = () => {
       className="relative w-full h-screen flex flex-col bg-slate-950 overflow-hidden font-sans select-none"
       data-testid="arcade-stage"
     >
-      {/* Top HUD: ComboMeter */}
-      <div className="z-30 bg-slate-900/90 border-b border-slate-800 shadow-lg backdrop-blur-md">
+      <div ref={backgroundRef} className="flex flex-1 min-h-0 flex-col overflow-hidden">
+      {/* Top HUD: ComboMeter + Tutorial Help Trigger */}
+      <div className="relative z-30 bg-slate-900/90 border-b border-slate-800 shadow-lg backdrop-blur-md">
         <ComboMeter
           combo={combo}
           multiplier={multiplier}
@@ -290,6 +325,19 @@ export const ArcadeStage: React.FC = () => {
           isFeverMode={isFeverMode}
           feverGauge={combo / 35}
         />
+        <button
+          type="button"
+          disabled={isPlaying}
+          onClick={() => {
+            if (!isPlaying) setShowTutorial(true);
+          }}
+          data-testid="rhythm-tutorial-reopen"
+          aria-label="Open Rhythm Rush tutorial"
+          title={isPlaying ? 'Tutorial available between rounds' : 'How to Play'}
+          className="absolute right-2.5 top-2.5 z-40 flex h-7 w-7 items-center justify-center rounded-full border border-slate-600 bg-slate-800 text-xs font-black text-cyan-300 hover:border-cyan-400 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          ?
+        </button>
       </div>
 
       {/* Playfield Arena Surface */}
@@ -368,6 +416,14 @@ export const ArcadeStage: React.FC = () => {
           />
         )}
       </div>
+      </div>
+
+      {showTutorial && (
+        <RhythmTutorialModal
+          tutorialVersion={tutorialVersion}
+          onDismiss={handleDismissTutorial}
+        />
+      )}
     </div>
   );
 };

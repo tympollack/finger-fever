@@ -33,10 +33,12 @@ import {
 } from '../ghost';
 import {
   fetchStageLeaderboard,
+  reportFalseFlag,
   submitStageRunToBackend,
   type LeaderboardEntry,
   type SubmitRunResponse,
 } from '../leaderboard';
+import type { TrailIntensity } from '../settings/localSettings';
 import {
   buildStageShareUrl,
   createShareableRunLink,
@@ -114,6 +116,8 @@ export interface FireFingerStageProps {
   extraHud?: React.ReactNode;
   supabaseClient?: SupabaseUnlockClient | null;
   hubUserId?: string | null;
+  hapticsEnabled?: boolean;
+  trailIntensity?: TrailIntensity;
   achievementStorage?: IAchievementStorageAdapter;
   initialStageId?: number;
   sharedRun?: SharedRunResult | null;
@@ -127,6 +131,8 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   extraHud,
   supabaseClient,
   hubUserId,
+  hapticsEnabled = true,
+  trailIntensity = 'normal',
   achievementStorage,
   initialStageId,
   sharedRun = null,
@@ -174,6 +180,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
   const [lastSplit, setLastSplit] = useState<SplitDelta | null>(null);
   const [summary, setSummary] = useState<FireFingerRunSummary | null>(null);
   const [submitResult, setSubmitResult] = useState<SubmitRunResponse | null>(null);
+  const [reportStatus, setReportStatus] = useState<'idle' | 'submitting' | 'reported' | 'error'>('idle');
   const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [toastQueue, setToastQueue] = useState<AchievementUnlockEvent[]>([]);
@@ -408,7 +415,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       }
       onCollision?.(event, stage.id);
       playWallHitSound(event.kind, tracker.getHeat());
-      triggerHaptic('collision');
+      if (hapticsEnabled) triggerHaptic('collision');
       emitSparks(
         event.hitPoint,
         event.kind === 'laser' ? FEVER_THEME_COLORS.error : FEVER_THEME_COLORS.warning
@@ -428,7 +435,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     const unsubNearMiss = tracker.onNearMiss((event) => {
       setNearMisses(tracker.getNearMissCount());
       playNearMissSound(tracker.getHeat());
-      triggerHaptic('near_miss');
+      if (hapticsEnabled) triggerHaptic('near_miss');
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
         particleRef.current?.emitShockwave(
@@ -446,7 +453,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       if (tick.overheatTripped) {
         triggerShake();
         playOverheatSound();
-        triggerHaptic('overheat');
+        if (hapticsEnabled) triggerHaptic('overheat');
         controllerRef.current?.recordOverheat(stage.id, tick.timestampMs);
         onOverheat?.(stage.id, tick.heat);
       }
@@ -457,7 +464,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       unsubNearMiss();
       unsubVelocity();
     };
-  }, [stage.id, onCollision, onOverheat, emitSparks, triggerShake]);
+  }, [stage.id, onCollision, onOverheat, emitSparks, triggerShake, hapticsEnabled]);
 
   // Animation clock updating dynamic hazards, stationary collision checks, and ghost playback
   useEffect(() => {
@@ -542,6 +549,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
     setLastSplit(null);
     setSummary(null);
     setSubmitResult(null);
+    setReportStatus('idle');
     setShareStatus('idle');
     setShareUrl(null);
     setRunWarning(null);
@@ -750,7 +758,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
       };
       setSummary(result);
       playStageClearSound();
-      triggerHaptic('clear');
+      if (hapticsEnabled) triggerHaptic('clear');
       trackFeverEvent('stage_cleared', {
         stage_id: result.stageId,
         clear_time_ms: result.clearTimeMs,
@@ -1140,7 +1148,12 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
             {trail.length > 1 &&
               trail.slice(1).map((pt, idx) => {
                 const prev = trail[idx];
-                const opacity = 0.25 + ((idx + 1) / trail.length) * 0.7;
+                const intensityScale =
+                  trailIntensity === 'low' ? 0.55 : trailIntensity === 'high' ? 1.25 : 1;
+                const opacity = Math.min(
+                  1,
+                  (0.25 + ((idx + 1) / trail.length) * 0.7) * intensityScale
+                );
                 return (
                   <line
                     key={`trail-${idx}`}
@@ -1149,7 +1162,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                     x2={pt.x}
                     y2={pt.y}
                     stroke={getThermalColor(pt.heat, isOverheated)}
-                    strokeWidth={3 + ((idx + 1) / trail.length) * 5}
+                    strokeWidth={(3 + ((idx + 1) / trail.length) * 5) * intensityScale}
                     strokeOpacity={opacity}
                     strokeLinecap="round"
                   />
@@ -1251,7 +1264,66 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                       {(Math.abs(summary.ghostDeltaMs) / 1000).toFixed(2)}s
                     </span>
                   </div>
-                  {submitResult && (
+                  {submitResult &&
+                    (submitResult.verificationStatus === 'flagged' ||
+                      submitResult.verificationStatus === 'blocked') && (
+                      <div
+                        data-testid="unverified-time-banner"
+                        className="mt-3 rounded-lg border border-amber-400/50 bg-amber-500/15 p-3 text-left text-xs text-amber-100"
+                      >
+                        <div className="font-black uppercase tracking-wider text-amber-300">
+                          Unverified Time
+                        </div>
+                        <p className="mt-1 text-[11px] text-amber-100/90">
+                          Faster than current stage floor (
+                          {(summary.clearTimeMs / 1000).toFixed(2)}s vs{' '}
+                          {submitResult.appliedThresholdMs
+                            ? `${(submitResult.appliedThresholdMs / 1000).toFixed(2)}s`
+                            : 'current'}{' '}
+                          limit).
+                        </p>
+                        <button
+                          type="button"
+                          disabled={reportStatus === 'submitting' || reportStatus === 'reported'}
+                          data-testid="report-false-flag-button"
+                          onClick={() => {
+                            if (reportStatus === 'submitting' || reportStatus === 'reported') {
+                              return;
+                            }
+                            setReportStatus('submitting');
+                            void reportFalseFlag(resolvedHubClient, {
+                              app_id: 'finger_fever',
+                              run_id: submitResult.recordId ?? null,
+                              stage_id: activeStageKey,
+                              clear_time_ms: summary.clearTimeMs,
+                              applied_threshold_ms: submitResult.appliedThresholdMs ?? null,
+                              flag_reason: submitResult.flagReason ?? 'BELOW_STAGE_MIN_TIME',
+                              peak_heat: summary.peakHeat,
+                              user_id: authState.userId,
+                            })
+                              .then(() => {
+                                setReportStatus('reported');
+                              })
+                              .catch(() => {
+                                setReportStatus('error');
+                              });
+                          }}
+                          className="mt-2 w-full rounded-md bg-amber-400 px-2.5 py-1.5 text-[11px] font-black uppercase text-slate-950 hover:bg-amber-300 disabled:opacity-65"
+                        >
+                          {reportStatus === 'reported'
+                            ? 'Reported — Queued for review'
+                            : reportStatus === 'submitting'
+                              ? 'Reporting…'
+                              : reportStatus === 'error'
+                                ? 'Retry Report'
+                                : 'Report False Flag'}
+                        </button>
+                      </div>
+                    )}
+                  {submitResult &&
+                    submitResult.verificationStatus !== 'blocked' &&
+                    submitResult.verificationStatus !== 'flagged' &&
+                    submitResult.rank > 0 && (
                     <div className="text-cyan-300 font-bold" data-testid="summary-rank">
                       Rank #{submitResult.rank} of {submitResult.totalPlayers}
                       {submitResult.improved ? ' · New Record!' : ''}
