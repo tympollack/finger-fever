@@ -226,4 +226,24 @@ describe('STORY-FF-UX-PROFILE-AND-ANTI-SPOOF', () => {
       })
     );
   });
+
+  it('disables tutorial reopen during active Rhythm Rush rounds and traps focus in dialog', () => {
+    markRhythmTutorialSeen(1);
+    render(<ArcadeStage tutorialVersion={1} />);
+    const helpBtn = screen.getByTestId('rhythm-tutorial-reopen');
+    expect(helpBtn).not.toBeDisabled();
+
+    // Opening moves focus inside modal and marks Escape dismiss
+    helpBtn.focus();
+    fireEvent.click(helpBtn);
+    const modal = screen.getByTestId('rhythm-tutorial-modal');
+    expect(modal.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('rhythm-tutorial-modal')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(helpBtn);
+
+    // Starting a round disables the ? button so gameplay cannot be interrupted
+    fireEvent.click(screen.getByTestId('start-game-button'));
+    expect(screen.getByTestId('rhythm-tutorial-reopen')).toBeDisabled();
+  });
 });

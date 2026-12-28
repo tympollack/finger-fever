@@ -1299,7 +1299,7 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                               applied_threshold_ms: submitResult.appliedThresholdMs ?? null,
                               flag_reason: submitResult.flagReason ?? 'BELOW_STAGE_MIN_TIME',
                               peak_heat: summary.peakHeat,
-                              user_id: hubUserId ?? null,
+                              user_id: authState.userId,
                             })
                               .then(() => {
                                 setReportStatus('reported');
@@ -1320,7 +1320,10 @@ export const FireFingerStage: React.FC<FireFingerStageProps> = ({
                         </button>
                       </div>
                     )}
-                  {submitResult && submitResult.verificationStatus !== 'blocked' && (
+                  {submitResult &&
+                    submitResult.verificationStatus !== 'blocked' &&
+                    submitResult.verificationStatus !== 'flagged' &&
+                    submitResult.rank > 0 && (
                     <div className="text-cyan-300 font-bold" data-testid="summary-rank">
                       Rank #{submitResult.rank} of {submitResult.totalPlayers}
                       {submitResult.improved ? ' · New Record!' : ''}

@@ -5,6 +5,7 @@ import type {
   HudHandedness,
   TrailIntensity,
 } from '../settings/localSettings';
+import { AccessibleDialog } from './AccessibleDialog';
 
 export interface GameSettingsDrawerProps {
   settings: FingerFeverLocalSettings;
@@ -25,12 +26,11 @@ export const GameSettingsDrawer: React.FC<GameSettingsDrawerProps> = ({
   };
 
   return (
-    <div
+    <AccessibleDialog
+      testId="game-settings-drawer"
+      ariaLabel="Finger Fever Settings"
+      onClose={onClose}
       className="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm"
-      data-testid="game-settings-drawer"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Finger Fever Settings"
     >
       <div className="flex h-full w-full max-w-xs flex-col border-l border-slate-800 bg-slate-900 p-5 text-slate-100 shadow-2xl">
         <header className="mb-5 flex items-center justify-between border-b border-slate-800 pb-3">
@@ -144,6 +144,6 @@ export const GameSettingsDrawer: React.FC<GameSettingsDrawerProps> = ({
           </a>
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 };

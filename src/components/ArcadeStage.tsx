@@ -108,15 +108,26 @@ export const ArcadeStage: React.FC<ArcadeStageProps> = ({ tutorialVersion = 1 })
   }, []);
 
   useEffect(() => {
-    if (shouldShowRhythmTutorial(tutorialVersion)) {
+    if (!isPlaying && shouldShowRhythmTutorial(tutorialVersion)) {
       setShowTutorial(true);
     }
-  }, [tutorialVersion]);
+  }, [tutorialVersion, isPlaying]);
 
   const handleDismissTutorial = useCallback(() => {
     markRhythmTutorialSeen(tutorialVersion);
     setShowTutorial(false);
   }, [tutorialVersion]);
+
+  const backgroundRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (backgroundRef.current) {
+      if (showTutorial) {
+        backgroundRef.current.setAttribute('inert', '');
+      } else {
+        backgroundRef.current.removeAttribute('inert');
+      }
+    }
+  }, [showTutorial]);
 
   const handleMiss = useCallback((targetId: string) => {
     if (handledTargetIdsRef.current.has(targetId)) return;
@@ -302,6 +313,7 @@ export const ArcadeStage: React.FC<ArcadeStageProps> = ({ tutorialVersion = 1 })
       className="relative w-full h-screen flex flex-col bg-slate-950 overflow-hidden font-sans select-none"
       data-testid="arcade-stage"
     >
+      <div ref={backgroundRef} className="flex flex-1 min-h-0 flex-col overflow-hidden">
       {/* Top HUD: ComboMeter + Tutorial Help Trigger */}
       <div className="relative z-30 bg-slate-900/90 border-b border-slate-800 shadow-lg backdrop-blur-md">
         <ComboMeter
@@ -315,11 +327,14 @@ export const ArcadeStage: React.FC<ArcadeStageProps> = ({ tutorialVersion = 1 })
         />
         <button
           type="button"
-          onClick={() => setShowTutorial(true)}
+          disabled={isPlaying}
+          onClick={() => {
+            if (!isPlaying) setShowTutorial(true);
+          }}
           data-testid="rhythm-tutorial-reopen"
           aria-label="Open Rhythm Rush tutorial"
-          title="How to Play"
-          className="absolute right-2.5 top-2.5 z-40 flex h-7 w-7 items-center justify-center rounded-full border border-slate-600 bg-slate-800 text-xs font-black text-cyan-300 hover:border-cyan-400 hover:bg-slate-700"
+          title={isPlaying ? 'Tutorial available between rounds' : 'How to Play'}
+          className="absolute right-2.5 top-2.5 z-40 flex h-7 w-7 items-center justify-center rounded-full border border-slate-600 bg-slate-800 text-xs font-black text-cyan-300 hover:border-cyan-400 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           ?
         </button>
@@ -400,6 +415,7 @@ export const ArcadeStage: React.FC<ArcadeStageProps> = ({ tutorialVersion = 1 })
             onRestart={startGame}
           />
         )}
+      </div>
       </div>
 
       {showTutorial && (

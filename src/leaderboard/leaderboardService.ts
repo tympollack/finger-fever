@@ -236,8 +236,9 @@ export async function submitStageRunToBackend(
     success: boolean;
     improved: boolean;
     record_id: string | null;
+    attempt_id: string | null;
     best_time_ms: number;
-    rank: number;
+    rank: number | null;
     total_players: number;
     verification_status: 'verified' | 'flagged';
     flag_reason: string | null;
@@ -252,10 +253,10 @@ export async function submitStageRunToBackend(
   return {
     success: true,
     improved: Boolean(payload.improved),
-    recordId: payload.record_id ?? null,
+    recordId: payload.attempt_id ?? payload.record_id ?? null,
     bestTimeMs: Number(payload.best_time_ms ?? params.timeMs),
-    rank: Number(payload.rank ?? 1),
-    totalPlayers: Number(payload.total_players ?? 1),
+    rank: typeof payload.rank === 'number' ? payload.rank : 0,
+    totalPlayers: Number(payload.total_players ?? 0),
     verificationStatus: payload.verification_status ?? 'verified',
     flagReason: payload.flag_reason ?? null,
     appliedThresholdMs:

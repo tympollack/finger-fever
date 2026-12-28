@@ -1,4 +1,5 @@
 import React from 'react';
+import { AccessibleDialog } from './AccessibleDialog';
 
 export interface RhythmTutorialModalProps {
   tutorialVersion: number;
@@ -10,12 +11,11 @@ export const RhythmTutorialModal: React.FC<RhythmTutorialModalProps> = ({
   onDismiss,
 }) => {
   return (
-    <div
+    <AccessibleDialog
+      testId="rhythm-tutorial-modal"
+      ariaLabelledBy="rhythm-tutorial-title"
+      onClose={onDismiss}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
-      data-testid="rhythm-tutorial-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="rhythm-tutorial-title"
     >
       <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-cyan-500/40 bg-slate-900 shadow-2xl">
         <div className="overflow-y-auto p-5 space-y-4">
@@ -121,6 +121,6 @@ export const RhythmTutorialModal: React.FC<RhythmTutorialModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 };

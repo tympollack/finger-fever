@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { createDefaultHubClientFromEnv } from './achievements/hubProfileSync';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createDefaultHubClientFromEnv,
+  subscribeHubAuthUserId,
+} from './achievements/hubProfileSync';
 import { trackFeverEvent, trackFeverPageview } from './analytics/feverAnalytics';
 import {
   isAudioMuted,
@@ -39,6 +42,17 @@ export const App: React.FC = () => {
   const [hubProfile, setHubProfile] = useState<HubPlayerProfile | null>(null);
   const [tutorialVersion, setTutorialVersion] = useState<number>(1);
   const hubClient = useMemo(() => createDefaultHubClientFromEnv(), []);
+  const appShellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (appShellRef.current) {
+      if (showSettings) {
+        appShellRef.current.setAttribute('inert', '');
+      } else {
+        appShellRef.current.removeAttribute('inert');
+      }
+    }
+  }, [showSettings]);
 
   useEffect(() => {
     trackFeverPageview('/');
@@ -50,10 +64,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    void loadHubPlayerProfile(hubClient).then((profile) => {
-      if (!cancelled) {
-        setHubProfile(profile);
-      }
+    const refreshProfile = () => {
+      void loadHubPlayerProfile(hubClient).then((profile) => {
+        if (!cancelled) {
+          setHubProfile(profile);
+        }
+      });
+    };
+    refreshProfile();
+    const unsubAuth = subscribeHubAuthUserId(hubClient, () => {
+      refreshProfile();
     });
     void fetchFingerFeverPublicConfig(hubClient).then((config) => {
       if (!cancelled && config?.tutorial_version) {
@@ -62,6 +82,7 @@ export const App: React.FC = () => {
     });
     return () => {
       cancelled = true;
+      unsubAuth();
     };
   }, [hubClient]);
 
@@ -91,6 +112,7 @@ export const App: React.FC = () => {
 
   return (
     <main className="w-full h-dvh overflow-hidden flex flex-col bg-slate-950">
+      <div ref={appShellRef} className="flex flex-1 min-h-0 flex-col overflow-hidden">
       <nav
         className={`z-50 shrink-0 flex flex-wrap items-center justify-between gap-2 py-2 px-3 bg-slate-950/95 border-b border-slate-800 ${
           localSettings.handedness === 'left' ? 'flex-row-reverse' : 'flex-row'
@@ -145,7 +167,6 @@ export const App: React.FC = () => {
         {mode === 'maze' ? (
           <FireFingerStage
             supabaseClient={hubClient}
-            hubUserId={hubProfile?.userId ?? null}
             hapticsEnabled={localSettings.hapticsEnabled}
             trailIntensity={localSettings.trailIntensity}
             initialStageId={sharedRun?.stageId}
@@ -155,6 +176,7 @@ export const App: React.FC = () => {
         ) : (
           <ArcadeStage tutorialVersion={tutorialVersion} />
         )}
+      </div>
       </div>
 
       {showSettings && (
