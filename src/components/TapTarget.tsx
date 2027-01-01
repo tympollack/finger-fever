@@ -36,7 +36,9 @@ export const TapTarget: React.FC<TapTargetProps> = ({
         if (target?.hasPointerCapture?.(activePointerIdRef.current)) {
           target.releasePointerCapture(activePointerIdRef.current);
         }
-      } catch (_) {}
+      } catch (_) {
+        // pointer capture may already be released — state cleanup proceeds regardless
+      }
       activePointerIdRef.current = null;
     }
   };
@@ -112,9 +114,6 @@ export const TapTarget: React.FC<TapTargetProps> = ({
     } else if (timeDelta <= 260) {
       judgment = 'good';
       scoreBonus = 90;
-    } else {
-      judgment = 'miss';
-      scoreBonus = 0;
     }
 
     return {
@@ -192,7 +191,9 @@ export const TapTarget: React.FC<TapTargetProps> = ({
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
         activePointerIdRef.current = e.pointerId;
-      } catch (_) {}
+      } catch (_) {
+        // setPointerCapture is best-effort — taps still register without it
+      }
     }
 
     if (promptType === 'tap') {
